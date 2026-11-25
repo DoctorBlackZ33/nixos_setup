@@ -220,9 +220,9 @@ let
   });
   fleetOf = deployments: buildFleet { inherit deployments; };
 
-  # Exercise the config-flake boundary, even when a caller overrides systems.
+  # Exercise the root flake's framework module, including overrides of systems.
   configFlake = settings: modules: inputs.flake-parts.lib.mkFlake { inherit inputs; } {
-    imports = [ (import ../flake-module.nix { frameworkInputs = inputs; }) ] ++ modules;
+    imports = [ ../flake-module.nix ] ++ modules;
     framework = {
       root = ./fleet;
       frameworkChecks = false;
@@ -292,11 +292,10 @@ let
 
   # --- package policy -----------------------------------------------------
   # ivan installs what the package policy makes available: a package only an
-  # overlay defines, and one gated on nixpkgs config. The same three hosts,
-  # one per delivery path, with and without a policy.
+  # overlay defines, and one gated on nixpkgs config. Use the same hosts
+  # with and without a policy, one per delivery path.
   ivanEverywhere = {
     srv-1.users = [ "ivan" ];
-    sm-srv.users = [ "ivan" ];
     man-srv.users = [ "ivan" ];
   };
   withPolicy = buildFleet {
@@ -308,42 +307,9 @@ let
 
   installedBy = fleet: {
     nixos = map lib.getName fleet.nixosConfigurations.srv-1.config.hjem.users.ivan.packages;
-    system-manager = map lib.getName fleet.hjemConfigurations."ivan@sm-srv".packages;
     manual = map lib.getName fleet.hjemConfigurations."ivan@man-srv".packages;
   };
   followsPolicy = names: lib.elem "hello" names && lib.elem "cowsay" names;
-  systemManagerPkgs = fleet: fleet.systemConfigs.sm-srv.config.nixpkgs.pkgs;
-  systemManagerPackages = fleet: map lib.getName fleet.systemConfigs.sm-srv.config.environment.systemPackages;
-
-  # --- lock graph comparison ----------------------------------------------
-  lockDrift = import ../lib/lock-drift.nix;
-  lockPin = rev: { locked = { type = "github"; owner = "fixture"; repo = rev; inherit rev; }; };
-  rootGraph = {
-    root = "root";
-    nodes = {
-      root.inputs = { nixpkgs = "stable"; nixpkgs-unstable = "unstable"; tool = "tool"; };
-      stable = lockPin "stable";
-      unstable = lockPin "unstable";
-      tool = lockPin "tool" // {
-        inputs = { nixpkgs = [ "nixpkgs" ]; nested = "nested"; self = "tool"; };
-      };
-      nested = lockPin "nested" // { inputs.nixpkgs = [ "tool" "nixpkgs" ]; };
-    };
-  };
-  frameworkGraph = {
-    root = "framework";
-    nodes = {
-      framework.inputs = { nixpkgs = [ "tool" "nixpkgs" ]; tool = "renamedTool"; };
-      renamedStable = lockPin "stable";
-      renamedTool = lockPin "tool" // {
-        inputs = { nixpkgs = "renamedStable"; nested = "renamedNested"; self = "renamedTool"; };
-      };
-      renamedNested = lockPin "nested" // { inputs.nixpkgs = [ "nixpkgs" ]; };
-    };
-  };
-  graphWith = nodes: frameworkGraph // { nodes = frameworkGraph.nodes // nodes; };
-  driftOf = graph: (lockDrift { rootLock = rootGraph; frameworkLock = graph; }).drifted;
-  resolveRootPath = (lockDrift { rootLock = rootGraph; frameworkLock = frameworkGraph; }).resolvePath;
 in
 {
   flake-inventory = mkCheck "flake-inventory" {
@@ -363,32 +329,6 @@ in
       ]).nixosConfigurations == [ "srv-1" ];
     "a manual host without users keeps its platform" =
       lib.attrNames (configFlake { deployments.man-arm = { }; } [ ]).checks == [ "aarch64-linux" ];
-  };
-
-  lock-graph = mkCheck "lock-graph" {
-    "the same graph agrees" = driftOf rootGraph == [ ];
-    "renamed nodes, follows and cycles preserve the graph" = driftOf frameworkGraph == [ ];
-    "node references resolve from the root" = resolveRootPath [ "nixpkgs" ] == "stable";
-    "nested follows resolve from the root" = resolveRootPath [ "tool" "nested" "nixpkgs" ] == "stable";
-    "a stable pin borrowed from the root's unstable input is rejected" =
-      driftOf (graphWith { renamedStable = rootGraph.nodes.unstable; }) != [ ];
-    "transitive pin drift is rejected" =
-      driftOf (graphWith { renamedNested = lockPin "different"; }) != [ ];
-    "a transitive follows path cannot borrow another root pin" =
-      driftOf (graphWith {
-        renamedNested = frameworkGraph.nodes.renamedNested // { inputs.nixpkgs = "borrowed"; };
-        borrowed = rootGraph.nodes.unstable;
-      }) != [ ];
-    "a missing dependency edge is rejected" =
-      driftOf (graphWith { renamedNested = lockPin "nested"; }) != [ ];
-    "an extra dependency edge is rejected" =
-      driftOf (graphWith {
-        renamedStable = rootGraph.nodes.stable // { inputs.extra = "renamedNested"; };
-      }) != [ ];
-    "a framework input absent from the root is rejected" =
-      driftOf (graphWith {
-        framework.inputs = frameworkGraph.nodes.framework.inputs // { extra = "renamedStable"; };
-      }) != [ ];
   };
 
   reconcile-clean = mkCheck "reconcile-clean" {
@@ -604,13 +544,6 @@ in
         (failing serverWithDesktopUser.config);
     "NixOS server: the system does not build" = fails serverWithDesktopUser.config.system.build.toplevel.drvPath;
     "NixOS server: no compositor was enabled" = !serverWithDesktopUser.config.programs.hyprland.enable;
-    "system-manager server refuses the user who asked" =
-      mentions "service 'hyprland' is requested by user carol but host 'system-manager-server' does not provide it"
-        (rejectedUser "system-manager-server" "carol").errors
-      && fails (rejected "system-manager-server").hjemConfigurations."carol@system-manager-server".manifest.version;
-    "its system and its other users still build" =
-      evaluates (rejected "system-manager-server").systemConfigs.system-manager-server
-      && (rejected "system-manager-server").hjemConfigurations."bob@system-manager-server".manifest.version == 3;
     "manual server refuses the user who asked" =
       mentions "requested by user carol but host 'manual-server'" (rejectedUser "manual-server" "carol").errors
       && fails (rejected "manual-server").hjemConfigurations."carol@manual-server".manifest.version;
@@ -669,12 +602,6 @@ in
     '';
 
   fleet-foreign = mkCheck "fleet-foreign" {
-    "system-manager configs evaluate" =
-      lib.all evaluates [ fleet.systemConfigs.sm-ws fleet.systemConfigs.sm-srv fleet.systemConfigs.sm-arm ];
-    "system-manager reconciles for standalone users" =
-      lib.attrNames fleet.systemConfigs.sm-ws.config.contract.requests == [ "system" "user alice" ];
-    "a declared capability satisfies them" = (home "alice@sm-ws").manifest.version == 3;
-    "files land in the user's home" = lib.elem "/home/alice/.config/hypr/hyprland.lua" (targetsOf "alice@sm-ws");
     "a manual host uses its declared provides" = lib.elem "/home/alice/.config/hypr/hyprland.lua" (targetsOf "alice@man-ws");
     "a host override applies off NixOS too" = lib.elem "/home/alice/.config/demo/host" (targetsOf "alice@man-ws");
     "home directories can be overridden" = lib.all (lib.hasPrefix "/srv/home/bob/") (targetsOf "bob@man-srv");
@@ -687,13 +614,12 @@ in
   };
 
   fleet-inventory = mkCheck "fleet-inventory" {
-    "thirteen hosts, three ways of managing them" =
+    "seven NixOS deployments and three standalone users" =
       lib.length (lib.attrNames fleet.nixosConfigurations) == 7
-      && lib.length (lib.attrNames fleet.systemConfigs) == 3
-      && lib.length (lib.attrNames fleet.hjemConfigurations) == 5;
+      && lib.length (lib.attrNames fleet.hjemConfigurations) == 3;
     "systems come from the facts" = lib.sort lib.lessThan fleet.systems == [ "aarch64-linux" "x86_64-linux" ];
     "every deployable thing has its own check" =
-      lib.attrNames (fleet.checksFor "aarch64-linux") == [ "home-bob@man-arm" "nixos-srv-arm" "system-sm-arm" ];
+      lib.attrNames (fleet.checksFor "aarch64-linux") == [ "home-bob@man-arm" "nixos-srv-arm" ];
     "every check derivation evaluates" =
       lib.all (platform: lib.all evaluates (lib.attrValues (fleet.checksFor platform))) fleet.systems;
     "an unknown user is rejected" = fails (fleetOf { ws-1.users = [ "nobody" ]; }).nixosConfigurations.ws-1.config.networking.hostName;
@@ -767,14 +693,10 @@ in
     # tryEval proves refusal; the condition names preserve file/field context.
     "NixOS refuses users/mira/account.nix: uid is a string" =
       fails (rejectedNixos "account-uid-nixos").networking.hostName;
-    "system-manager refuses users/mira/account.nix: uid is a string" =
-      fails (rejected "account-uid-system-manager").systemConfigs.account-uid-system-manager.config.contract.facts.name;
     "manual refuses users/mira/account.nix: uid is a string" =
       fails (rejected "account-uid-manual").hjemConfigurations."mira@account-uid-manual".manifest.version;
     "NixOS refuses users/nick/account.nix: description is a list" =
       fails (rejectedNixos "account-description-nixos").networking.hostName;
-    "system-manager refuses users/nick/account.nix: description is a list" =
-      fails (rejected "account-description-system-manager").systemConfigs.account-description-system-manager.config.contract.facts.name;
     "manual refuses users/nick/account.nix: description is a list" =
       fails (rejected "account-description-manual").hjemConfigurations."nick@account-description-manual".manifest.version;
   };
@@ -783,22 +705,13 @@ in
     "the overlay reaches the NixOS system's pkgs" = withPolicy.nixosConfigurations.srv-1.pkgs ? fleetMarker;
     "nixpkgs config reaches the NixOS system's pkgs" = withPolicy.nixosConfigurations.srv-1.pkgs.config.allowUnfree;
     "a user inside NixOS installs from them" = followsPolicy (installedBy withPolicy).nixos;
-    "the system-manager system gets the policy" =
-      systemManagerPkgs withPolicy ? fleetMarker
-      && (systemManagerPkgs withPolicy).config.allowUnfree
-      && lib.elem "hello" (systemManagerPackages withPolicy);
-    "a standalone user on a system-manager host gets it" = followsPolicy (installedBy withPolicy).system-manager;
     "a standalone user on a manual host gets it" = followsPolicy (installedBy withPolicy).manual;
     "without a policy the same deployments get neither" =
       !(withoutPolicy.nixosConfigurations.srv-1.pkgs ? fleetMarker)
-      && !(systemManagerPkgs withoutPolicy ? fleetMarker)
       && lib.all (names: !(lib.elem "hello" names) && !(lib.elem "cowsay" names)) (lib.attrValues (installedBy withoutPolicy));
     "nothing leaks into the default fleet" =
       !(fleet.nixosConfigurations.srv-1.pkgs ? fleetMarker)
-      && !fleet.nixosConfigurations.srv-1.pkgs.config.allowUnfree
-      && !(systemManagerPkgs fleet ? fleetMarker)
-      && !(systemManagerPkgs fleet).config.allowUnfree
-      && !(lib.elem "hello" (systemManagerPackages fleet));
+      && !fleet.nixosConfigurations.srv-1.pkgs.config.allowUnfree;
   };
 }
 // lib.mapAttrs'

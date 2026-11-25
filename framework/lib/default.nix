@@ -1,6 +1,5 @@
-# Framework library. `inputs` are the framework flake's own inputs; they are
-# handed to user-layer modules so that program modules can reach their
-# upstream flakes without adapters knowing any program by name.
+# Framework library. Root `inputs` are handed to user-layer modules so
+# programs can reach their upstream flakes without adapters knowing them.
 { lib, inputs }:
 let
   capabilities = import ./capabilities.nix { inherit lib; };

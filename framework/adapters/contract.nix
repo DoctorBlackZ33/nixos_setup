@@ -1,4 +1,4 @@
-# Contract wiring shared by the system adapters (NixOS and system-manager).
+# NixOS contract wiring.
 # Modules write `contract.requires` and `contract.provides`; this file merges
 # the requests, reconciles, and turns the result into assertions and warnings.
 { config, lib, framework, ... }:
@@ -7,15 +7,10 @@ let
   inherit (framework) contract reconcile;
   cfg = config.contract;
 
-  external = lib.mapAttrs' (user: lib.nameValuePair "user ${user}") cfg.userRequests;
-
-  # Users evaluated outside this system get their verdict in their own
-  # configuration, so one of them cannot keep the system, or the others, from
-  # building. Everyone evaluated here is judged here.
-  result = (reconcile.reconcile {
+  result = reconcile.reconcile {
     host = cfg.facts.name;
     inherit (cfg) requests provides facts;
-  }).forSources (lib.subtractLists (lib.attrNames external) (lib.attrNames cfg.requests));
+  };
 in
 {
   options.contract = {
@@ -32,16 +27,6 @@ in
     requires = mkOption {
       type = contract.requiresType;
       description = "Capabilities the system layer itself needs, for example audio on a workstation.";
-    };
-
-    userRequests = mkOption {
-      type = types.attrsOf contract.requiresType;
-      default = { };
-      description = ''
-        Requirements of users whose configuration is evaluated outside this
-        system (standalone delivery), keyed by user name. Providers react to
-        them; their verdict is delivered in the users' own configurations.
-      '';
     };
 
     provides = mkOption {
@@ -74,7 +59,7 @@ in
   };
 
   config = {
-    contract.requests = { system = cfg.requires; } // external;
+    contract.requests.system = cfg.requires;
 
     contract.wanted = reconcile.merge cfg.requests;
 

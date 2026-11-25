@@ -1,7 +1,6 @@
-# Synthetic fleet: thirteen hosts mixing workstations and servers across the
-# three ways a host can be managed. `valid` must evaluate end to end; every
-# entry of `invalid` must be rejected, and the checks say with which message;
-# `edge` entries must evaluate for a reason the checks spell out.
+# Synthetic fleet: workstations and servers on NixOS and manual hosts.
+# `valid` must evaluate end to end; `invalid` must fail with the expected
+# messages; `edge` must evaluate for a reason the checks spell out.
 {
   valid = {
     # NixOS
@@ -12,11 +11,6 @@
     srv-2 = { users = [ "bob" "lena" ]; };
     srv-arm = { users = [ "alice" ]; };
     sec-1 = { users = [ "dave" ]; };
-
-    # system-manager on a foreign distribution
-    sm-ws = { users = [ "alice" ]; };
-    sm-srv = { users = [ "bob" ]; };
-    sm-arm = { };
 
     # unmanaged hosts: user layer only
     man-ws = { users = [ "alice" ]; };
@@ -33,10 +27,6 @@
     nixos-server = {
       host = "srv-1";
       users = [ "carol" ];
-    };
-    system-manager-server = {
-      host = "sm-srv";
-      users = [ "bob" "carol" ];
     };
     manual-server = {
       host = "man-srv";
@@ -92,10 +82,8 @@
 
     # Known fields with wrong types must be forced on every delivery path.
     account-uid-nixos = { host = "srv-1"; users = [ "mira" ]; };
-    account-uid-system-manager = { host = "sm-srv"; users = [ "mira" ]; };
     account-uid-manual = { host = "man-srv"; users = [ "mira" ]; };
     account-description-nixos = { host = "srv-1"; users = [ "nick" ]; };
-    account-description-system-manager = { host = "sm-srv"; users = [ "nick" ]; };
     account-description-manual = { host = "man-srv"; users = [ "nick" ]; };
   };
 

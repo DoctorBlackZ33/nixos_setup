@@ -1,9 +1,14 @@
 # NixOS infrastructure architecture: spec
 
-Status: v4, 2026-11-15. Supersedes v3 (`nixos-architecture-spec-v3.md`) and, through it, draft v2 (`nixos-architecture-spec.md`); both are kept outside the repository and no longer edited.
-Reference implementation: `/home/black/experimental` (`AUDIT.md` there records what changed and what was run). This file is `docs/spec.md` in that repository and, from v4 on, the authoritative version: the spec is changed there, in the same commit as the code it describes.
+Status: current implementation after the single-flake cutover. This file is
+updated with the code it describes. Section 16 and `AUDIT.md` record earlier
+versions and repairs.
 
-Principle: **Mod is general, Conf is specific.** General modules live in a framework flake. Specific values live in a config flake. A typed contract says what users and hosts need and what hosts supply; one pure reconcile step compares them; adapters turn the result into NixOS systems, system-manager configs or Hjem standalone configurations.
+Principle: **Mod is general, Conf is specific.** General modules live under
+`framework/`; specific values live in the inventory, host and user directories.
+A typed contract says what users and hosts need and what hosts supply; one
+pure reconcile step compares them. The root flake builds NixOS systems and
+Hjem standalone homes. Non-NixOS system configuration is out of scope.
 
 Three corollaries that v2 left implicit:
 
@@ -28,7 +33,7 @@ Three corollaries that v2 left implicit:
 - One flake per program or per feature.
 - Installing packages through distro package managers, pip or npm. Packages are Nix derivations everywhere (R5). A distribution may still *supply a capability* (a compositor, a PAM service); the host then declares it (section 7.3).
 - A nixpkgs per host or per deployment. Every host follows one channel; newer software comes in as single packages (section 4, Q7).
-- Writing our own Arch/Debian system adapters: use system-manager.
+- Configuring the system layer of non-NixOS hosts.
 - Adopting clan now (section 10.4).
 - A Kubernetes / GPU-cluster abstraction.
 - Our own DAG engine or settings-merging engine (section 9).
@@ -39,22 +44,22 @@ Three corollaries that v2 left implicit:
 
 | Tool | Role in this repo | Limits (verified 2026-11-15) |
 |---|---|---|
-| Flakes | Pinned inputs; outputs per deployment | A `path:./framework` input needs its files git-tracked; a changed input list needs `nix flake update framework`. The subflake keeps its own lock, which `nix flake update` in the root does not touch |
-| nixpkgs | One release branch (`nixos-26.05`) for every host and user; single newer packages from `nixpkgs-unstable` as `pkgs.unstable.<name>` | A branch reference moves only when `nix flake update` runs. system-manager's release branch must match the release |
+| Flakes | Pinned inputs; outputs per deployment | One root flake and lock cover both deployments and framework checks |
+| nixpkgs | One release branch (`nixos-26.05`) for every host and user; individual newer packages from `nixpkgs-unstable` as `pkgs.unstable.<name>` | A branch reference moves only when `nix flake update` runs |
 | flake-parts | Structure; the framework ships a flake module that turns inventory + tree into outputs | `perSystem` is for packages and checks. Which nixpkgs platform a host uses follows `facts.platform` |
 | Hjem | Writes each user's files and packages. NixOS module for hosts we manage; `hjem standalone switch` everywhere else | The standalone manifest (version 3) has files and packages but no field for environment variables, and no secrets. It keeps generations, removes stale links and moves a file in its way to `.backup-<name>` |
-| system-manager | Applies a subset of NixOS modules on non-NixOS distros | Its release branch must match the nixpkgs release. Subset only: no `time`, `hardware`, `xdg`, `fonts.packages`, `networking.hostName`, kernel, bootloader; its firewall module is a mock |
 | nixos-facter | Generates `facter.json`; the framework derives facts from it | Needs root. Hardware only |
 | agenix + agenix-rekey | Secrets: encrypt once to master keys, rekeyed per host | The rekey module refuses to evaluate without a master identity, so it is imported only once secrets are configured. NixOS only |
 | nix-wrapper-modules | Possible extra adapter for programs configured by flags or env vars | Not implemented |
 
 ## 4. Repository layout
 
-Two flakes in one repo. The framework is a subflake now and can move to its own repo once stable.
+One root flake imports the framework and configuration checks directly.
 
 ```
 .
-├── flake.nix                       # config flake: pins inputs, sets the package policy, imports the framework flake module
+├── flake.nix                       # declares inputs, sets package policy, imports framework and checks
+├── flake.lock                      # pins inputs for deployments and framework checks
 ├── checks.nix                      # checks about this configuration (checks.<platform>.config, section 12)
 ├── deployments.nix                 # the inventory (pure data)
 ├── docs/spec.md                    # this specification
@@ -63,16 +68,14 @@ Two flakes in one repo. The framework is a subflake now and can move to its own 
 ├── users/<user>/account.nix        # who the user is as a login, the default on every host (pure data)
 ├── hosts/<host>/facts.nix          # what the host is (pure data)
 ├── hosts/<host>/facter.json        # optional hardware report; fills gaps in facts.nix
-├── hosts/<host>/default.nix        # hostConf for NixOS and system-manager hosts
+├── hosts/<host>/default.nix        # hostConf for NixOS hosts
 ├── hosts/<host>/provides.nix       # manual hosts, optional: capabilities supplied by hand
 ├── hosts/<host>/users/<user>.nix   # optional host-specific user override (homeMod class)
 ├── secrets/<name>.age              # encrypted to the master keys only
 ├── secrets/rekeyed/<deployment>/   # agenix-rekey output, committed
 ├── secrets/identities/             # YubiKey identity stubs (no private key material)
 └── framework/
-    ├── flake.nix                   # names every dependency the adapters and modules need
-    ├── flake-module.nix            # flake-parts module for config flakes
-    ├── sync-framework-lock.sh      # re-locks framework/flake.lock from the root lock (packages.<system>.sync-framework-lock)
+    ├── flake-module.nix            # builds outputs from the inventory using root inputs
     ├── lib/capabilities.nix        # the one table of capability kinds
     ├── lib/contract.nix            # requires / provides / facts types, derived from the table
     ├── lib/reconcile.nix           # pure merge + reconcile
@@ -81,16 +84,15 @@ Two flakes in one repo. The framework is a subflake now and can move to its own 
     ├── lib/accounts.nix            # account type: the user's file and the host's options
     ├── lib/typed.nix               # plain data -> typed value; unknown fields fail, naming the file
     ├── lib/check.nix               # mkCheck: a check made of named conditions
-    ├── lib/lock-drift.nix          # the two lock files compared path by path (config check, lock tool)
     ├── lib/fleet.nix               # inventory + tree -> outputs and checks
     ├── lib/home.nix                # the one instantiation of the homeMod class
     ├── lib/sections.nix            # named, ordered text sections
     ├── lib/modules.nix             # directory -> module set
     ├── home/<program>.nix          # homeMod modules, one file per program
-    ├── system/common/<feature>.nix # system modules valid on NixOS and system-manager
+    ├── system/common/<feature>.nix # base NixOS system modules
     ├── system/nixos/<feature>.nix  # NixOS-only system modules, including providers
     ├── system/optional/<name>.nix  # providers switched on by a flake setting (agenix)
-    ├── adapters/                   # contract wiring, nixos, nixos-users, hjem, standalone, system-manager
+    ├── adapters/                   # contract wiring, nixos, nixos-users, hjem, standalone
     └── checks/                     # unit checks and a synthetic fleet
 ```
 
@@ -98,30 +100,38 @@ Two flakes in one repo. The framework is a subflake now and can move to its own 
 
 Why split Mod from Conf, and not home from system: reconcile needs both sides in one evaluation.
 
-Dependencies: the framework flake declares every input its adapters and modules need. The config flake declares the same inputs and makes the framework follow them, so **the root lock file alone decides what is deployed**. The framework's own lock is used only when its checks run alone, and it must agree with the root lock at every input path the two share. `framework/lib/lock-drift.nix` decides that: it resolves each node's input references and `follows` from both locks' roots, compares the pins along the same dependency path, treats `path` nodes as equal in type only (their input edges are still compared), and tolerates cycles. Renamed nodes therefore do not count as drift, while a pin reached through a different path does. The module exports the comparison (`drifted`) and its resolver (`resolvePath`); the config check uses both and the lock tool uses `drifted`, so the check and the tool cannot disagree. `nix run .#sync-framework-lock` (`framework/sync-framework-lock.sh`, exported as `packages.<system>.sync-framework-lock`) runs `nix flake lock --reference-lock-file ../flake.lock --output-lock-file flake.lock` inside `framework/`, which forwards the root's complete input graph; Nix drops the inputs the framework does not use. The output file is named explicitly because the reference flag only selects the lock to read: when the graph already matches, Nix would exit without writing, leaving a missing or stale file. The tool then runs the comparison and exits non-zero, listing the input paths that disagree; this postcondition, not the re-lock, is what guarantees the result. The config flake additionally runs the framework's checks against its own lock.
+**Dependencies.** The root flake declares every input; the single `flake.lock`
+pins deployments, operator tools and framework checks.
 
-**One nixpkgs.** Every host and every user is built from one nixpkgs, `github:NixOS/nixpkgs/nixos-26.05`. It is a branch reference: the lock pins a revision, and `nix flake update nixpkgs` moves every host at once. Moving to the next release changes this reference and system-manager's release branch together. There is no separate selector: every delivery path is built from the framework's own `nixpkgs` input, which the config flake makes follow its `nixpkgs`, so the root lock decides. That holds only while every input with a `nixpkgs` input keeps following the root's; an input that stops following (say `system-manager.inputs.nixpkgs` pointed elsewhere) would diverge without a word, so the config check resolves every `nixpkgs` edge in the root lock and fails, naming the input paths, when one leads to another node (section 12). The guarantee is one identical input, not identical content: `.path` and `outPath` are metadata and do not prove that two package sets come from the same source, and nothing hashes content at evaluation time (R9). A second input, `nixpkgs-unstable`, is reachable only as `pkgs.unstable.<name>`, through the overlay in `overlays/unstable.nix`: a profile or host that needs a newer program takes that one package from it. No host and no whole profile is built from unstable; mixed channels would need a nixpkgs per deployment and a matching system-manager release for each (Q7).
+**One nixpkgs.** Both delivery paths use the root `nixpkgs` input, pinned
+to a revision of `nixos-26.05`. The `config` check walks the root lock graph:
+every reachable `nixpkgs` edge must resolve to the root's `nixpkgs` node.
+This verifies node identity, not content equality. A separate
+`nixpkgs-unstable` input supplies individual packages as `pkgs.unstable.<name>`
+through `overlays/unstable.nix`, never a whole host or profile.
 
-**Package policy.** Overlays and nixpkgs `config` are set once, in the config flake, as `framework.overlays` and `framework.nixpkgsConfig`, and reach all three paths. A NixOS system gets them as `nixpkgs.overlays` and `nixpkgs.config`; its Hjem users get the system's `pkgs`. A system-manager system gets the config as `nixpkgs.config` and the overlays as the `overlays` argument of `makeSystemConfig`, not through its `nixpkgs.overlays` option: that option is typed `listOf anything`, and the wrapping it applies breaks an overlay that reads `prev`. Standalone users are evaluated with one package set per platform, built from the same nixpkgs with the same overlays and config. A user's profile therefore sees the same packages whichever adapter delivers it.
+**Package policy.** Set `framework.overlays` and `framework.nixpkgsConfig`
+once at the root. NixOS receives them through `nixpkgs.overlays` and
+`nixpkgs.config`; its Hjem users get the system's `pkgs`. Standalone users
+share a package set per platform built with the same nixpkgs and policy.
 
 **Updating** happens in the root of the repository:
 
 ```sh
 nix flake update [<input>]       # moves flake.lock only
-nix run .#sync-framework-lock    # re-locks framework/flake.lock from flake.lock; fails on an input path that disagrees
-nix flake check …                # section 12; the config check fails on lock drift
+nix flake check …                # section 12; checks the root nixpkgs edges
 ```
 
-A config flake passes its own inputs or other values to hostConf and userConf with `framework.moduleArgs`, under names of its choice (`{ flakeInputs = inputs; }`). Names the framework already provides (`inputs`, `pkgs`, `facts`, `framework`, …) are rejected.
+The root flake can pass extra values to hostConf and userConf with `framework.moduleArgs`, under names of its choice. Names the framework already provides (`inputs`, `pkgs`, `facts`, `framework`, …) are rejected.
 
 ## 5. Layers
 
 | Layer | Kind | Holds | Module class | Lives in |
 |---|---|---|---|---|
 | homeMod | general | Program modules: mechanism only | `homeMod` (own class) | framework |
-| systemMod | general | Root config and capability providers | `nixos`; the portable subset also loads under system-manager | framework |
+| systemMod | general | Root config and capability providers | `nixos` | framework |
 | userConf | specific | One user's values: profiles, preferences, sources, looks; plus `account.nix` | `homeMod`, plus data | config |
-| hostConf | specific | One host's values, plus `facts.nix` | `nixos` or system-manager, plus data | config |
+| hostConf | specific | One host's values, plus `facts.nix` | `nixos`, plus data | config |
 
 Promotion rule: anything specific to one user or one host stays in its Conf. Once a second user or host needs it, move it into a Mod that exposes options, and leave only the values in Conf.
 
@@ -133,15 +143,11 @@ Promotion rule: anything specific to one user or one host stays in its Conf. Onc
 
 Servers are built from systemMod + hostConf alone; their user list can be empty, and such a host carries no Hjem at all.
 
-### 5.1 System modules by class
+### 5.1 System modules
 
-`lib.mkIf false { some.option = …; }` still fails when `some.option` is not declared, so a NixOS-only module cannot be imported into a system-manager evaluation and gated there. Therefore:
-
-- `system/common/` holds modules that only use options both evaluations declare (today: base packages, `nix.settings`).
-- `system/nixos/` holds everything else, including all capability providers.
-- The NixOS adapter imports both sets, the system-manager adapter imports `common` only.
-
-Which set a module belongs to is decided by where the file lives.
+NixOS loads `system/common/` (base packages and Nix settings) and
+`system/nixos/` (including capability providers). `system/optional/` modules
+load only when their flake setting enables them. Manual hosts load none.
 
 ### 5.2 Machine kind
 
@@ -149,7 +155,7 @@ Every host states exactly one `kind`: `workstation` or `server`. General modules
 
 ## 6. Evaluation model
 
-Each NixOS host is one lazy evaluation; homeMod is a submodule inside it. On every other host the user layer is evaluated on its own. Both go through one function (`lib/home.nix`), so they get the same modules and the same arguments: `pkgs`, `facts`, `inputs` (the framework's), `framework`, `secretsDirectory`, and `framework.moduleArgs`. `pkgs` carries the package policy (section 4) on both paths: a NixOS user gets the system's `pkgs`, a standalone user the package set of the host's platform, built from the same nixpkgs, overlays and config.
+Each NixOS host is one lazy evaluation; homeMod is a submodule inside it. On manual hosts the user layer is evaluated on its own. Both use `lib/home.nix` and receive `pkgs`, `facts`, root `inputs`, `framework`, `secretsDirectory`, and `framework.moduleArgs`.
 
 - **NixOS:** `hjem.users.<user>.homeMod` is a `types.submoduleWith { class = "homeMod"; … }`; the deployment adds `users/<user>` and `hosts/<host>/users/<user>.nix` as imports.
 - **Elsewhere:** `lib.evalModules` with the same class, arguments and module list.
@@ -196,7 +202,7 @@ facts = {
   name = "desktop";            # the deployment name; set by the framework
   hostName = "nixos-desktop";  # network name
   platform = "x86_64-linux";
-  managed = "nixos";           # nixos | system-manager | manual
+  managed = "nixos";           # nixos | manual
   kind = "workstation";        # workstation | server
   tags = [ ];
   location = null;
@@ -219,8 +225,7 @@ facts = {
 `provides.<kind>.<name>` is a boolean.
 
 - **NixOS:** each *provider module* reads the merged requests (`contract.wanted`), enables what it offers, and reports `provides` from the resulting config. The desktop provider sets `programs.hyprland.enable` when a compositor is requested and reports `provides.services.hyprland = config.programs.hyprland.enable`; a portal counts only when the portal service is enabled *and* the backend is installed.
-- **system-manager:** the portable module set contains no providers today, so what the distribution supplies is declared in that host's hostConf (`contract.provides.services.hyprland = true;`). This is an operator's statement, not something the build verifies.
-- **Manual hosts** declare the same in `hosts/<host>/provides.nix`; without the file nothing is provided.
+- **Manual hosts** declare what the distribution supplies in `hosts/<host>/provides.nix`; without the file nothing is provided.
 - Secrets can be provided only by the NixOS provider; declaring them elsewhere is rejected.
 
 A provider decides *where* it offers something. The desktop and audio providers have `sysMod.desktop.enable` / `sysMod.audio.enable`, defaulting to "on workstations". That is how a host refuses: a desktop user placed on a server gets a contract error naming the user, instead of a compositor being installed there; and a headless audio server opts in with one line.
@@ -247,12 +252,11 @@ reconcile : { host, requests, provides, facts }
 - Every message names the capability, every requester and the host:
   `service 'hyprland' is requested by user carol but host 'nas' does not provide it`.
 - A missing required capability or fact is an error; a missing optional one is a warning.
-- **Who is judged where.** A system evaluation judges everyone evaluated inside it: itself and, on NixOS, every Hjem user. Errors become one failing assertion, warnings go to `warnings`.
-- **Standalone users** (on system-manager and manual hosts) are evaluated outside any system. All users of the host are reconciled together, then each user's configuration takes the verdict for the findings it is involved in (`forSources`). Another user's unmet request does not block them; a conflict they are part of does. Errors `throw` when the configuration is evaluated, warnings go through `lib.warn`.
-- A system-manager evaluation receives its standalone users' requests as data so that providers can react to them, but it does not fail because of them. Otherwise one user's unmet request would stop the system and every other user of that host.
+- **NixOS** judges the system and its enabled Hjem users together. Errors become one failing assertion, warnings go to `warnings`.
+- **Standalone users** on manual hosts are evaluated outside any system. All users of the host are reconciled together, then each user's configuration takes the verdict for the findings it is involved in (`forSources`). Another user's unmet request does not block them; a conflict they are part of does. Errors `throw` when the configuration is evaluated, warnings go through `lib.warn`.
 - `reconcile` is pure and takes typed values only. Hand-written data goes through the same types first, so an unknown *kind* or field fails. Capability names and `facts.extra` are open and are not checked for typos.
 
-## 8. Adapters (in the framework flake)
+## 8. Adapters
 
 All glue lives in adapters. A homeMod evaluation produces only this interface:
 
@@ -268,14 +272,12 @@ All glue lives in adapters. A homeMod evaluation produces only this interface:
 | Adapter | Selected by | Output | Notes |
 |---|---|---|---|
 | NixOS | `managed = "nixos"` | `nixosConfigurations.<name>` | Imports `system/common` + `system/nixos` + hostConf, the package policy, and each deployed user's account file as `sysMod.accounts.<user>` definitions (section 10.2). With users: imports Hjem, maps `files`/`packages`/`environment` onto it, adds one request source per user, and asserts each deployed user has an account |
-| system-manager | `managed = "system-manager"` | `systemConfigs.<name>` | Imports `system/common` + hostConf; gets the package policy, the overlays as `makeSystemConfig`'s `overlays` argument (section 4). Users are delivered standalone; their account files are typed but not applied, because logins there belong to the distribution |
-| Standalone | users on any host that is not NixOS | `hjemConfigurations."<user>@<name>"` | Exactly the value `hjem standalone switch` consumes: `{ manifest = { version = 3; files = [ … ]; }; packages = [ … ]; }`, with packages from the host platform's package set under the package policy. `environment` is written to `~/.config/environment.d/`, which systemd user sessions read; shells that do not are handled by their own module (fish) |
+| Standalone | users on `managed = "manual"` hosts | `hjemConfigurations."<user>@<name>"` | Exactly the value `hjem standalone switch` consumes: `{ manifest = { version = 3; files = [ … ]; }; packages = [ … ]; }`, with packages from the host platform's package set under the package policy. `environment` is written to `~/.config/environment.d/` for systemd user sessions, and the fish module renders it for the shell |
 | wrapper | nothing yet | none | Not implemented |
 
 Activation tools are exported at the locked revisions:
 
 ```sh
-nix run <flake>#system-manager -- switch --flake <flake>#<name> --sudo
 nix run <flake>#hjem -- standalone switch --flake <flake> --flake-attr 'hjemConfigurations."<user>@<name>"'
 nix run <flake>#agenix -- rekey -a          # with secrets enabled
 ```
@@ -331,7 +333,7 @@ There is no `adapter`, no `system` and no nixpkgs field: what a host is lives in
 | the user | `users/<user>/account.nix`, plain data | who they are: `description`, `uid`, `shell` (`bash`, `fish` or `zsh`), `authorizedKeys`, `hashedPassword`, `hashedPasswordFile` |
 | the host | `sysMod.accounts.<user>` in `hosts/<host>/default.nix` | what they may do there: `groups`; extra `authorizedKeys`; a password for a throwaway guest; an override of a single value such as `shell` |
 
-- The account file is the shared default wherever the inventory deploys the user. On a NixOS host the fleet builder hands it to the system as `sysMod.accounts.<user>` definitions: single values yield to the host's own, lists add up, so the host's keys are added to the user's. Accounts are created only on NixOS hosts. On system-manager and manual hosts the login belongs to the distribution and is left untouched: the file is type-checked there and a mistake in it is refused, but no login is created.
+- The fleet builder reads the shared account file wherever the user is deployed. On NixOS it becomes `sysMod.accounts.<user>` defaults: single values yield to the host's own, lists such as keys add up. On manual hosts the file is type-checked but no account is created or changed.
 - The uid lives in the account file, so by default a user has the same uid on every host and files keep their owner when they move between hosts (Q13). It is a default, not a guarantee: a host may override any single value, the uid included (an override to another uid evaluates). The reference configuration's `config` check compares only the identity fields, uid, description and shell, across hosts; credentials and keys are not compared. A shell compares by its identity, not by its package name: `shell = "bash"` installs `bashInteractive`, whose package name `bash-interactive` counts as `bash`.
 - Group membership grants rights on one machine, so only that machine grants it: `groups` in an account file is rejected, as is `services` (a user asks for services through `requires`, section 7.1) and any other field the account type does not know. The error names the file and the field.
 - A host may declare accounts of its own that belong to no user directory, such as an administrator login. A deployed user with neither an account file nor a host account fails the NixOS adapter's assertion (section 8), which names user and host.
@@ -342,10 +344,9 @@ There is no `adapter`, no `system` and no nixpkgs field: what a host is lives in
 | `facts.managed` | System output | Users |
 |---|---|---|
 | `nixos` | `nixosConfigurations.<name>` | inside the system, through Hjem |
-| `system-manager` | `systemConfigs.<name>` | `hjemConfigurations."<user>@<name>"` |
 | `manual` | none | `hjemConfigurations."<user>@<name>"` |
 
-`systems` is derived from the hosts' platforms. Every deployable thing is its own check, built for the host's own platform: `checks.<platform>."nixos-<name>"` (the system toplevel), `"system-<name>"`, `"home-<user>@<name>"`. The config flake adds `checks.<platform>.config` about its own configuration (section 12).
+`systems` is derived from the hosts' platforms. Each system toplevel has a `checks.<platform>."nixos-<name>"` check, and each standalone user has a `"home-<user>@<name>"` check. The root also exports `checks.<platform>.config` (section 12).
 
 The builder rejects, with a message that lists the valid names where that helps: an unknown host or user; a user listed twice; `homes` for an unlisted user, a relative home, or `homes` on a NixOS host; a missing `default.nix` on a managed host or a superfluous one on a manual host; a `provides.nix` on a managed host; secrets declared on a manual host; a misspelled inventory field; two deployments with the same host name; `moduleArgs` that shadow framework arguments; an account file that sets `groups`, `services` or a field the account type does not know, on every kind of host and with the file named. On NixOS it also asserts that every deployed user has an account, even a user whose Hjem configuration is disabled: switching the user layer off does not waive what the deployment requires.
 
@@ -376,7 +377,7 @@ Implemented for NixOS hosts; opt-in.
 - **Interface:** modules request by name and get a **path**: `config.secretPath "<name>"`, i.e. `/run/agenix/<name>` on NixOS. The provider asserts that the path is not moved. On a host without a backend `secretPath` throws. Secret values never enter the Nix store (R8).
 - **Operator tools:** `nix run .#agenix -- edit secrets/<name>.age`, `nix run .#agenix -- rekey -a`.
 - **Runtime:** hosts decrypt at activation with their own key. The YubiKey is only needed to edit or rekey.
-- **Not covered:** standalone and system-manager hosts have no secrets backend (Q6). Generated secrets (agenix-rekey generators) are available through the upstream options but have no contract support yet.
+- **Not covered:** standalone has no secrets backend (Q6). Generated secrets (agenix-rekey generators) are available through the upstream options but have no contract support yet.
 - **Known exception to R8-in-spirit:** a throwaway VM may carry a password hash in the store (`hashedPassword`, set by that host in `sysMod.accounts.<user>`); real hosts use `hashedPasswordFile` from a secret.
 
 ## 12. Testing
@@ -387,13 +388,14 @@ Decided at evaluation time unless stated otherwise. The test run is:
 nix flake check --no-build --all-systems --no-update-lock-file --option allow-import-from-derivation false <flake>
 ```
 
-for the config flake, which also runs the framework's checks against its lock. `--no-update-lock-file` makes the run fail when a lock would have to change, instead of completing the lock silently.
+Run this at the root. The real configuration and framework checks use the
+same lock; `--no-update-lock-file` fails instead of completing it silently.
 
-- **Framework unit checks:** the flake module's refusals of an empty inventory and of a `systems` list that omits a deployment's platform (`flake-inventory`); the path-wise lock comparison on fixture locks: the same graph, renamed nodes, follows, cycles, a stable pin borrowed from the root's unstable input, and transitive drift (`lock-graph`); reconcile (clean, required, optional, several requesters, conflicting parameters, false facts, per-source verdict), contract types (including rejected kinds and fields), facts (typing, report mapping, precedence), sections, and one check per homeMod module enabled on its own.
-- **Synthetic fleet:** a config tree inside the framework with 13 hosts across workstation/server × NixOS/system-manager/manual × two architectures, built by the same code as a real config flake. It asserts behaviour, not just success: what reaches Hjem and the standalone manifest; that a server stays headless; that an ungated desktop user is refused on all three host types with a message naming user and host; that disabling a user's Hjem configuration does not waive the account the deployment requires; that inventory and host mistakes are rejected; that a requested secret becomes an agenix secret with the right owner and mode. `fleet-accounts`: identity comes from the user's account file and, where no host overrides it, is the same on every host; groups come only from the host; user and host keys add up; a host can override a single value and keep accounts of its own; an undeployed user gets no account; an account file with `groups` or a misspelled field is refused, naming file and field, on a NixOS host and on a host without a system evaluation. `fleet-packages`: an overlay and a nixpkgs `config` reach a NixOS system, the users inside it, a system-manager system and standalone users on system-manager and manual hosts, and the same deployments without them install neither.
+- **Framework unit checks:** inventory and platform-list guards (`flake-inventory`), reconciliation, contract types, facts, sections and individual home modules.
+- **Synthetic fleet:** seven NixOS and three manual hosts across two architectures use the real builder. Checks cover Hjem and standalone delivery, a headless server, refusal of ungated desktop requests on both paths, accounts (including disabled Hjem users), inventory and host mistakes, and the package policy on both paths. The NixOS secrets fixture checks the declared owner, mode and runtime path.
 - **One build-time check:** the rekeyed copy of a fixture secret decrypts with the fixture host key.
-- **Config checks:** one check per deployment (section 10.3); without `--no-build` they build every system toplevel. The config flake's `checks.nix` adds `checks.<platform>.config`, which looks at the real configuration instead of fixtures: the framework's lock agrees with the root lock at every shared input path; every input takes nixpkgs from the root, that is, every node reachable from the root lock that has an input named `nixpkgs` resolves it, through `follows` and node references, to the node the root's own `nixpkgs` resolves to, and a failure names the input paths (`different at: system-manager/nixpkgs`); `black` has the same uid, description and shell on every host (credentials and keys are not compared); `pkgs.unstable` is newer than the base on every host and reaches the users inside NixOS; the server stays headless; the graphical layer is delivered on the workstation only; no contract assertion fails.
-- A check fails with the name of the condition that broke. The condition checks of both flakes (`config` and the framework's) are built with one helper, `mkCheck` (`lib/check.nix`).
+- **Config checks:** one check per system toplevel or standalone user (section 10.3). `checks.nix` also checks the real inventory: all reachable `nixpkgs` edges must resolve to the root's `nixpkgs` node, with divergent input paths named in the failure. It checks `black`'s account identity, `pkgs.unstable`, the headless server, workstation session delivery and contract assertions.
+- The condition checks use `mkCheck` (`lib/check.nix`) to name the condition that failed.
 
 What this does not prove: that a system boots, that an activation succeeds on a real machine, or that a capability declared by hand on a non-NixOS host really exists.
 
@@ -412,24 +414,24 @@ What this does not prove: that a system boots, that an activation succeeds on a 
 - R11. Adapters translate; provider modules fulfil and report. An adapter names no capability.
 - R12. Specific data is typed: facts, provides, account files and the inventory fail on unknown fields and kinds, and the inventory on unknown hosts and users.
 - R13. Facts are authoritative: a system may not contradict them.
-- R14. One nixpkgs and one package policy (`framework.overlays`, `framework.nixpkgsConfig`) for NixOS systems, system-manager systems and standalone users; newer software enters as single packages, never as a second channel (section 4).
+- R14. One nixpkgs and one package policy (`framework.overlays`, `framework.nixpkgsConfig`) for NixOS systems and standalone users; newer software enters as single packages, never as a second channel (section 4).
 - R15. Who a user is lives in their account file, the default on every host they are deployed to; a host may override a single value, and what the user may do there (`groups`) is that host's decision (section 10.2).
 
 ## 14. Build order and status
 
 1. **NixOS only.** Done: reference workstation and server; four layers; kinds `services`, `pam`, `portals`, `secrets`; facts.
 2. **Facts + reconcile.** Done: `facter.json` feeds facts; reconcile with provenance wired to assertions and warnings.
-3. **Off NixOS.** Implemented. system-manager configs and standalone configurations evaluate and build for fixture hosts; `hjem standalone switch`, stale-link removal and rollback were run in a sandbox home. Not yet run on a real non-NixOS machine.
+3. **Off NixOS.** Hjem standalone delivers user configurations; the distribution owns the system. A previous sandbox run exercised switch, stale-link removal and rollback, not a real non-NixOS host.
 4. **Secrets.** Implemented for NixOS; the fixture went through the real `agenix rekey` and decrypts. Not yet used with real keys, and activation on a running host was not observed.
 5. **Scale out.** Inventory validation, per-deployment checks and the fleet tests are in place; v4 adds account files, one package policy, an updatable nixpkgs and the config check. Next: deployment targets in the inventory and lint checks, then real hosts and a rollout tool (Q3).
 
 ## 15. Open questions
 
 - **Q1–Q2, Q5.** Closed (Hjem standalone exists; output is `hjemConfigurations."<user>@<name>"`; relative path inputs work).
-- **Q3. Rollout.** Tool (`nixos-rebuild --target-host`, deploy-rs, colmena, clan) and its metadata: target address and login, build host, privilege. That metadata belongs in the inventory (clan calls it `deploy.targetHost`), not in facts. Also decide the order (system before home on non-NixOS hosts), health check and rollback; system and home generations are independent.
+- **Q3. Rollout.** Tool (`nixos-rebuild --target-host`, deploy-rs, colmena, clan), target address and login, build host, privilege, health checks and rollback. Deployment metadata belongs in the inventory, not in facts.
 - **Q4.** Is age-plugin-1p mature enough? Keep the offline key either way.
-- **Q6.** Secrets for standalone and system-manager users: a small decrypt-on-login unit in the user layer, or Home Manager's agenix module there?
-- **Q7.** Decided in v4: one channel plus a package overlay. Every host follows one nixpkgs branch; newer software comes as single packages through `pkgs.unstable.<name>`; overlays and nixpkgs config are one policy for NixOS systems, system-manager systems and standalone users (section 4). A nixpkgs per deployment stays out until a host needs a newer NixOS release as a whole; it would then also need the matching system-manager release.
+- **Q6.** A secrets backend for standalone users, if needed.
+- **Q7.** Decided: one stable base and one unstable package overlay. Per-deployment nixpkgs stays out until a host needs a different NixOS release as a whole.
 - **Q8.** `hardware.facter.reportPath` (nixpkgs' auto-configuration from the report) is not enabled on the reference hosts, because it also changes kernel-module and DHCP settings. Decide per real host.
 - **Q9.** A user delivered standalone on an otherwise NixOS-managed host needs per-user delivery metadata.
 - **Q10.** Two providers for one capability (two compositors, two secret backends): today each capability has one reporting module. Choose explicitly when the second one arrives.

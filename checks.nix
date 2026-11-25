@@ -6,23 +6,29 @@ let
   hosts = lib.mapAttrs (_: host: host.config) config.flake.nixosConfigurations;
   packages = lib.mapAttrs (_: host: host.pkgs) config.flake.nixosConfigurations;
 
-  # --- the two lock files -------------------------------------------------
+  framework = import ./framework/lib {
+    inherit (inputs.nixpkgs) lib;
+    inherit inputs;
+  };
+
+  # Resolve a dependency path from the root to its lock-local node ID.
+  # A direct reference is a node ID; a follows path restarts at the root.
   rootLock = lib.importJSON ./flake.lock;
-  frameworkLock = lib.importJSON ./framework/flake.lock;
+  inputsOf = nodeId: rootLock.nodes.${nodeId}.inputs or { };
+  resolve = reference: if builtins.isString reference then reference else resolvePath reference;
+  resolvePath = builtins.foldl' (nodeId: name: resolve (inputsOf nodeId).${name}) rootLock.root;
 
-  lockGraph = import ./framework/lib/lock-drift.nix { inherit rootLock frameworkLock; };
-
-  rootNixpkgs = lockGraph.resolvePath [ "nixpkgs" ];
+  rootNixpkgs = resolvePath [ "nixpkgs" ];
   divergentNixpkgs =
     let
       visit = seen: path:
         let
-          nodeId = lockGraph.resolvePath path;
-          nodeInputs = rootLock.nodes.${nodeId}.inputs or { };
+          nodeId = resolvePath path;
+          nodeInputs = inputsOf nodeId;
           nixpkgsPath = path ++ [ "nixpkgs" ];
         in
         if lib.elem nodeId seen then [ ] else
-          lib.optional (nodeInputs ? nixpkgs && lockGraph.resolvePath nixpkgsPath != rootNixpkgs)
+          lib.optional (nodeInputs ? nixpkgs && resolvePath nixpkgsPath != rootNixpkgs)
             (lib.concatStringsSep "/" nixpkgsPath)
           ++ lib.concatMap (name: visit (seen ++ [ nodeId ]) (path ++ [ name ]))
             (lib.attrNames nodeInputs);
@@ -38,7 +44,7 @@ let
   account = host: user: {
     uid = (login host user).uid or null;
     description = (login host user).description or null;
-    shell = inputs.framework.lib.accounts.shellIdentity ((login host user).shell or "none");
+    shell = framework.accounts.shellIdentity ((login host user).shell or "none");
   };
   accountFile = user: import (./users + "/${user}/account.nix");
 
@@ -59,8 +65,7 @@ let
 in
 {
   perSystem = { pkgs, ... }: {
-    checks.config = inputs.framework.lib.mkCheck pkgs "config" {
-      "framework/flake.lock agrees with flake.lock at every shared input path (run `nix run .#sync-framework-lock`)" = lockGraph.drifted == [ ];
+    checks.config = framework.mkCheck pkgs "config" {
       ${nixpkgsCondition} = divergentNixpkgs == [ ];
 
       "black is deployed to both reference hosts" =

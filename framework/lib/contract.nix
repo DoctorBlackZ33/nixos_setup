@@ -65,10 +65,10 @@ let
         description = "Nix system the host runs.";
       };
       managed = mkOption {
-        type = types.enum [ "nixos" "system-manager" "manual" ];
+        type = types.enum [ "nixos" "manual" ];
         description = ''
-          Who owns the system layer: a NixOS configuration, a system-manager
-          configuration, or nobody (only the user layer is deployed).
+          Who owns the system layer: a NixOS configuration, or nobody
+          (only the user layer is deployed).
         '';
       };
       kind = mkOption {

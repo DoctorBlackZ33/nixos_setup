@@ -1,27 +1,25 @@
-# flake-parts module for config flakes. The consumer states where its tree is
-# and who runs where; outputs, checks and operator tools follow.
-{ frameworkInputs }:
+# The root flake states where its tree is and who runs where; outputs,
+# checks and operator tools follow.
 { config, lib, inputs, ... }:
 let
   inherit (lib) mkOption types;
   cfg = config.framework;
 
   framework = import ./lib {
-    inherit (frameworkInputs.nixpkgs) lib;
-    inputs = frameworkInputs;
+    inherit (inputs.nixpkgs) lib;
+    inherit inputs;
   };
 
   fleet = import ./lib/fleet.nix {
-    inherit (frameworkInputs.nixpkgs) lib;
-    inherit framework;
+    inherit (inputs.nixpkgs) lib;
+    inherit framework inputs;
     inherit (cfg) root deployments secrets moduleArgs overlays nixpkgsConfig;
-    inputs = frameworkInputs;
   };
 
   # Keep this out of the systems definition: its default comes from the fleet.
   missingSystems = lib.subtractLists config.systems fleet.systems;
 
-  packagesOf = input: system: frameworkInputs.${input}.packages.${system} or { };
+  packagesOf = input: system: inputs.${input}.packages.${system} or { };
 in
 {
   options.framework = {
@@ -36,7 +34,7 @@ in
       example = lib.literalExpression "[ (final: prev: { unstable = import inputs.nixpkgs-unstable { inherit (prev) system; }; }) ]";
       description = ''
         nixpkgs overlays for every host and user. They apply identically to
-        NixOS systems, system-manager systems and standalone users.
+        NixOS systems and standalone users.
       '';
     };
 
@@ -44,7 +42,7 @@ in
       type = types.attrsOf types.raw;
       default = { };
       example = { allowUnfree = true; };
-      description = "nixpkgs `config`, applied on the same three paths as `overlays`.";
+      description = "nixpkgs `config`, applied on both delivery paths like `overlays`.";
     };
 
     deployments = mkOption {
@@ -112,13 +110,13 @@ in
       throw "systems must include every deployment platform (missing: ${lib.concatStringsSep ", " missingSystems})."
     else
       {
-        inherit (fleet) nixosConfigurations systemConfigs hjemConfigurations;
+        inherit (fleet) nixosConfigurations hjemConfigurations;
       }
       # Read by the agenix CLI below (`rekey`, `edit`, `generate`). The output
       # set is freeform, where `mkIf false` would leave an attribute that
       # throws when `nix flake check` touches it.
       // lib.optionalAttrs (cfg.secrets != null) {
-        agenix-rekey = frameworkInputs.agenix-rekey.configure {
+        agenix-rekey = inputs.agenix-rekey.configure {
           userFlake = inputs.self;
           inherit (fleet) nixosConfigurations;
           collectHomeManagerConfigurations = false;
@@ -131,29 +129,16 @@ in
         // lib.optionalAttrs cfg.frameworkChecks (lib.mapAttrs'
           (name: lib.nameValuePair "framework-${name}")
           (import ./checks {
-            inherit pkgs system;
-            inputs = frameworkInputs;
+            inherit pkgs system inputs;
           }));
 
       # Operator tools at the revisions this flake locks:
       #   nix run .#hjem -- standalone switch --flake . --flake-attr 'hjemConfigurations."<user>@<name>"'
-      #   nix run .#system-manager -- switch --flake .#<name> --sudo
       #   nix run .#agenix -- rekey -a
-      #   nix run .#sync-framework-lock        (after `nix flake update`)
       packages =
         lib.optionalAttrs (packagesOf "hjem" system ? hjem) { inherit (packagesOf "hjem" system) hjem; }
-        // lib.optionalAttrs (packagesOf "system-manager" system ? default) {
-          system-manager = (packagesOf "system-manager" system).default;
-        }
         // lib.optionalAttrs (cfg.secrets != null && packagesOf "agenix-rekey" system ? default) {
           agenix = (packagesOf "agenix-rekey" system).default;
-        }
-        // {
-          sync-framework-lock = pkgs.writeShellApplication {
-            name = "sync-framework-lock";
-            runtimeInputs = [ pkgs.jq pkgs.git ];
-            text = builtins.readFile ./sync-framework-lock.sh;
-          };
         };
 
       formatter = pkgs.alejandra;

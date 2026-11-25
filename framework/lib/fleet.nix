@@ -3,11 +3,10 @@
 # fact alone selects the adapters:
 #
 #   nixos           NixOS system, users through Hjem inside it
-#   system-manager  system-manager config, users through `hjem standalone`
 #   manual          no system output, users through `hjem standalone`
 #
-# The real config flake and the synthetic fleet in framework/checks both go
-# through this function.
+# The root flake and the synthetic fleet in framework/checks both use this
+# function.
 { lib
 , framework
 , inputs
@@ -20,7 +19,7 @@
 }:
 let
   inherit (framework.modules) discover;
-  # Every delivery path starts at the framework's one nixpkgs input.
+  # Every delivery path starts at the root's nixpkgs input.
   inherit (inputs) nixpkgs;
 
   hostsDirectory = root + "/hosts";
@@ -39,10 +38,8 @@ let
 
   standalone = import ../adapters/standalone.nix { inherit lib framework; };
 
-  # One package policy on every path: NixOS systems, system-manager systems
-  # and standalone users see the same overlays and the same nixpkgs config.
-  # NixOS takes both as options; for the other two paths see `system` and
-  # `pkgsFor`.
+  # NixOS systems and standalone users see the same overlays and nixpkgs
+  # config. NixOS takes both as options; standalone imports nixpkgs below.
   packagePolicy = {
     nixpkgs.overlays = overlays;
     nixpkgs.config = nixpkgsConfig;
@@ -89,7 +86,7 @@ let
 
       inherit (facts) managed;
 
-      declaredProvides =
+      provides =
         framework.contract.evalProvides (if builtins.pathExists providesPath then import providesPath else { });
 
       homeNames = lib.attrNames entry.homes;
@@ -113,13 +110,13 @@ let
           (lib.filter (user: !(lib.hasPrefix "/" entry.homes.${user})) homeNames)
         ++ lib.optional (managed == "nixos" && entry.homes != { })
           "homes is set, but on a NixOS host the home directory belongs to the account (users.users.<name>.home)"
-        ++ lib.optional (managed != "manual" && !(builtins.pathExists systemPath))
+        ++ lib.optional (managed == "nixos" && !(builtins.pathExists systemPath))
           "hosts/${host}/default.nix is missing, but the host is managed by ${managed}"
         ++ lib.optional (managed == "manual" && builtins.pathExists systemPath)
           "hosts/${host}/default.nix exists, but a manual host has no system evaluation that would use it"
-        ++ lib.optional (managed != "manual" && builtins.pathExists providesPath)
+        ++ lib.optional (managed == "nixos" && builtins.pathExists providesPath)
           "hosts/${host}/provides.nix exists, but a ${managed} host computes what it provides"
-        ++ lib.optional (managed == "manual" && declaredProvides.secrets != { })
+        ++ lib.optional (managed == "manual" && provides.secrets != { })
           "hosts/${host}/provides.nix declares secrets, but only NixOS hosts have a secrets backend"
         ++ lib.concatLists (lib.mapAttrsToList
           (user: framework.accounts.problems user (accountFile user))
@@ -170,7 +167,7 @@ let
           ];
       };
 
-      # --- everything else: users are evaluated on their own --------------
+      # --- manual: users are evaluated on their own -----------------------
       homeConfigs = lib.genAttrs entry.users (user: framework.home.eval {
         pkgs = pkgs.${facts.platform};
         inherit facts moduleArgs;
@@ -180,29 +177,6 @@ let
       # All users of the host reconcile together, so two of them disagreeing
       # is caught here exactly as it is inside a NixOS evaluation.
       requests = lib.mapAttrs' (user: home: lib.nameValuePair "user ${user}" home.requires) homeConfigs;
-
-      system = inputs.system-manager.lib.makeSystemConfig {
-        specialArgs = systemArgs;
-        # The overlays go in as an argument: system-manager's own
-        # `nixpkgs.overlays` option is `listOf anything`, whose merge wraps
-        # every overlay, so one that reads `prev` recurses forever.
-        inherit overlays;
-        modules =
-          [ ../adapters/system-manager.nix ]
-          ++ commonSystemModules
-          ++ [
-            systemPath
-            {
-              nixpkgs.config = nixpkgsConfig;
-              contract.facts = facts;
-              contract.userRequests = lib.mapAttrs (_: home: home.requires) homeConfigs;
-            }
-          ];
-      };
-
-      # What standalone users reconcile against: computed by system-manager,
-      # or declared by hand for a host nobody manages.
-      provides = if managed == "system-manager" then system.config.contract.provides else declaredProvides;
 
       homes = lib.mapAttrs
         (user: homeMod: standalone.mkConfiguration {
@@ -215,7 +189,6 @@ let
     {
       inherit name facts problems;
       nixos = checked nixos;
-      system = checked system;
       homes = checked homes;
     };
 
@@ -235,14 +208,12 @@ let
   guard = value: if inventoryProblems == [ ] then value else fail "inventory" inventoryProblems;
 
   managedBy = managed: lib.filterAttrs (_: target: target.facts.managed == managed) targets;
-  standaloneTargets = lib.filterAttrs (_: target: target.facts.managed != "nixos") targets;
+  standaloneTargets = managedBy "manual";
 in
 {
   systems = lib.unique (lib.mapAttrsToList (_: target: target.facts.platform) targets);
 
   nixosConfigurations = guard (lib.mapAttrs (_: target: target.nixos) (managedBy "nixos"));
-
-  systemConfigs = guard (lib.mapAttrs (_: target: target.system) (managedBy "system-manager"));
 
   # `hjem standalone switch --flake . --flake-attr 'hjemConfigurations."<user>@<name>"'`
   hjemConfigurations = guard (lib.concatMapAttrs
@@ -268,8 +239,7 @@ in
         if target.facts.managed == "nixos" then
           { "nixos-${name}" = target.nixos.config.system.build.toplevel; }
         else
-          lib.optionalAttrs (target.facts.managed == "system-manager") { "system-${name}" = target.system; }
-          // lib.mapAttrs'
+          lib.mapAttrs'
             (user: home: lib.nameValuePair "home-${user}@${name}" (builtins.seq home.configuration home.closure))
             target.homes)
       (lib.filterAttrs (_: target: target.facts.platform == system) targets));

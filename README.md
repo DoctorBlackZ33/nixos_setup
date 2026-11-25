@@ -1,40 +1,37 @@
-# NixOS infrastructure: config flake + framework flake
+# NixOS infrastructure and standalone Hjem
 
 **Mod is general, Conf is specific.** `framework/` holds general modules,
 the contract and the adapters. Everything else in this repository is values:
 who runs where, what each host is, who each user is and what they want.
 
-The architecture is specified in `docs/spec.md` (v4). It supersedes the v3 and
-v2 drafts kept outside this repository; design changes are made in it, in the
-same commit as the code. `AUDIT.md` lists what was wrong with the previous
-iteration and how it was fixed. `reference.md` is the lookup for Nix, the
-inputs, options and outputs of this repository, the commands used here, and the
-module-system traps this repository ran into.
+`docs/spec.md` describes the current architecture and changes with the code.
+`AUDIT.md` records earlier fixes. `reference.md` documents the inputs,
+options, outputs, commands and module-system traps.
 
 ```
 .
-├── flake.nix                       # pins inputs, sets the package policy, imports the framework flake module
+├── flake.nix                       # declares inputs, sets package policy, imports framework and checks
+├── flake.lock                      # pins inputs for both deployments and framework checks
 ├── checks.nix                      # checks about this configuration (config)
 ├── deployments.nix                 # the inventory: which users run on which host
-├── docs/spec.md                    # the architecture spec (v4)
+├── docs/spec.md                    # the architecture spec
 ├── overlays/unstable.nix           # pkgs.unstable.<name>: single packages from nixos-unstable
 ├── users/<user>/                   # userConf: profiles, preferences, sources
 ├── users/<user>/account.nix        # who the user is: the default login on every host
 ├── hosts/<host>/facts.nix          # what the host is (data)
 ├── hosts/<host>/facter.json        # optional hardware report, fills gaps in facts
-├── hosts/<host>/default.nix        # hostConf (NixOS and system-manager hosts)
+├── hosts/<host>/default.nix        # hostConf (NixOS only)
 ├── hosts/<host>/provides.nix       # manual hosts: capabilities supplied by hand
 ├── hosts/<host>/users/<user>.nix   # optional: this user on this host
 └── framework/
     ├── flake-module.nix            # inventory + tree -> outputs, checks, tools
-    ├── sync-framework-lock.sh      # makes framework/flake.lock pin what flake.lock pins
     ├── lib/                        # capabilities, contract, reconcile, facts, accounts, fleet, sections
     ├── home/<program>.nix          # user-layer modules (class homeMod)
-    ├── system/common/              # system modules valid on NixOS and system-manager
+    ├── system/common/              # base NixOS system modules
     ├── system/nixos/               # NixOS-only system modules and capability providers
     ├── system/optional/            # providers switched on by a flake setting (secrets)
-    ├── adapters/                   # NixOS, Hjem, standalone, system-manager glue
-    └── checks/                     # unit checks and a synthetic fleet of 13 hosts
+    ├── adapters/                   # NixOS, Hjem and standalone glue
+    └── checks/                     # unit checks and a synthetic fleet
 ```
 
 ## How a host is built
@@ -45,7 +42,6 @@ never repeats it.
 | `managed` | System | Users |
 |---|---|---|
 | `nixos` | `nixosConfigurations.<name>` | inside the system, through Hjem |
-| `system-manager` | `systemConfigs.<name>` | `hjemConfigurations."<user>@<name>"` |
 | `manual` | none | `hjemConfigurations."<user>@<name>"` |
 
 `facts.kind` (`workstation` or `server`) is what general modules gate on: the
@@ -126,19 +122,17 @@ sysMod.accounts.black.groups = [ "wheel" "networkmanager" "video" "input" ];
 
 `groups` or `services` in an account file, or a misspelled field, fails the
 build with the file and the field named. On a NixOS host, a deployed user who
-has no account at all is reported by name. On system-manager and manual hosts
-the login belongs to the distribution; the account file is checked there but
-not applied. `hosts/<host>/users/<user>.nix` is optional and holds what
-differs for the user layer on that host.
+has no account at all is reported by name. On manual hosts the login belongs
+to the distribution; the account file is checked there but not applied.
+`hosts/<host>/users/<user>.nix` is optional and holds what differs for the
+user layer on that host.
 
-**Add a non-NixOS host.** `facts.nix` with `managed = "system-manager"` (plus a
-`default.nix` using only `framework/system/common` options and declaring what
-the distribution supplies, e.g. `contract.provides.services.hyprland = true;`)
-or `managed = "manual"` (plus an optional `provides.nix`). Then, on that
-machine:
+**Add a non-NixOS host.** Create `facts.nix` with `managed = "manual"` and
+optionally `provides.nix` for capabilities the distribution supplies, such
+as `services.hyprland = true`. Add the deployment and its users to the
+inventory, then on that machine:
 
 ```sh
-nix run "$F#system-manager" -- switch --flake "$F#<name>" --sudo      # system-manager hosts only
 nix run "$F#hjem" -- standalone switch --flake "$F" --flake-attr 'hjemConfigurations."<user>@<name>"'
 ```
 
@@ -165,8 +159,8 @@ environment.systemPackages = [ pkgs.unstable.<name> ]; # in a hostConf
 `overlays/unstable.nix` provides it and is listed in `framework.overlays` in
 `flake.nix`. Overlays and nixpkgs settings such as `allowUnfree` belong there
 (`framework.overlays`, `framework.nixpkgsConfig`), because from there they
-reach NixOS systems, system-manager systems and standalone users alike. A whole
-host or profile stays on the stable branch.
+reach NixOS systems and standalone users alike. A whole host or profile
+stays on the stable branch.
 
 **Add a capability.** A new *name* of an existing kind needs only a provider
 that enables it and sets `contract.provides.<kind>.<name>`. A new *kind* is one
@@ -227,44 +221,30 @@ evaluates everything:
 
 | Check | What it covers |
 |---|---|
-| `nixos-<name>`, `system-<name>`, `home-<user>@<name>` | one per deployment: the system toplevel, the system-manager config, a standalone user's files and packages |
-| `config` | this configuration (`checks.nix`): `framework/flake.lock` agrees with `flake.lock` at every shared input path; every input takes nixpkgs from the root (an input whose `nixpkgs` leads elsewhere is reported as `different at: <input path>`); `black` has the same uid, description and shell on every host (credentials and keys are not compared); `pkgs.unstable` is newer than the base on every host and reaches the users inside NixOS; the server stays headless; the graphical layer reaches the workstation only; no contract assertion fails |
-| `framework-*` | the framework's own checks against the inputs this flake locks, among them `framework-flake-inventory` (an empty inventory, or a `systems` list missing a deployment's platform, is refused), `framework-lock-graph` (the path-wise lock comparison), `framework-fleet-accounts` and `framework-fleet-packages` |
+| `nixos-<name>`, `home-<user>@<name>` | the NixOS system toplevel or a standalone user's files and packages |
+| `config` | this configuration (`checks.nix`): every input takes nixpkgs from the root (an input whose `nixpkgs` leads elsewhere is reported as `different at: <input path>`); `black` has the same uid, description and shell on every host (credentials and keys are not compared); `pkgs.unstable` is newer than the base on every host and reaches the users inside NixOS; the server stays headless; the graphical layer reaches the workstation only; no contract assertion fails |
+| `framework-*` | framework checks against the same root lock, including the inventory and platform-list guards, account validation and package policy |
 
 Without `--no-build` it also builds every system; `--no-update-lock-file`
 makes the run fail instead of changing a lock. The synthetic fleet in
-`framework/checks/fleet` runs 13 hosts (workstations and servers; NixOS,
-system-manager, manual; two architectures) through the same code as the real
-inventory and asserts behaviour, including the cases that must be refused. The
-same command with `"$F/framework"` runs the framework's checks against its own
-lock.
+`framework/checks/fleet` runs NixOS and manual hosts on two architectures
+through the same code as the real inventory, including cases that must be
+refused.
 
 ## Updating
 
-Every host is built from the one nixpkgs in `flake.nix`, the `nixos-26.05`
-branch: the framework's own `nixpkgs` input follows it, and there is no other
-selector. If any input's `nixpkgs` stops following it, the `config` check fails
-and names the input. `flake.lock` pins its revision. To update, in the
-repository root:
+Every host and user is built from the root `nixpkgs` input, the `nixos-26.05`
+branch. If another input's `nixpkgs` stops following it, the `config` check
+fails and names the input. Update the pins from the repository root:
 
 ```sh
 nix flake update                 # all inputs; or one: nix flake update nixpkgs
-nix run .#sync-framework-lock    # framework/flake.lock agrees with flake.lock, path by path
 nix flake check --no-build --all-systems --no-update-lock-file --option allow-import-from-derivation false
 ```
 
-`nix flake update` changes `flake.lock` only. `sync-framework-lock` re-locks
-`framework/flake.lock` from the root lock (`nix flake lock --reference-lock-file
-../flake.lock --output-lock-file flake.lock` inside `framework/`), then compares
-the two locks path by path with the same code as the `config` check and exits
-non-zero, listing every input path that disagrees. If the shared input paths
-remain out of sync, the `config` check fails. A root-only change touches no
-shared path: `nix flake update nixpkgs-unstable` moves only the packages taken
-from unstable. Commit both lock files together.
-
-After changing an input list, run `nix flake lock` and, if the framework's
-inputs changed, `nix flake update framework`. Files under `framework/` must be
-git-tracked to be seen.
+Commit `flake.lock` with any input changes. After changing the input list,
+run `nix flake lock`. Updating only `nixpkgs-unstable` moves the packages
+taken from unstable, not the stable base.
 
 ## Activation
 

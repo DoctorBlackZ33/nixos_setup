@@ -83,7 +83,6 @@ Use parentheses around mixed arithmetic, list concatenation, updates, and condit
 |---|---|
 | `path:/home/black/experimental` | Explicit local flake URI; avoids ambiguity with a bare path. |
 | `path:/home/black/experimental#nixosConfigurations.desktop` | URI plus `#` attribute selector. Quote selectors containing `@`, spaces, or shell metacharacters. |
-| `path:./framework` | Relative path input. Its files must be git-tracked, and a changed input list needs `nix flake update framework`. |
 | `github:owner/repo` / `github:owner/repo/ref` | GitHub shorthand; `ref` can be branch, tag, or revision. A branch is locked to its current revision and moves only with `nix flake update`. |
 | `#attr` | Output selector, e.g. `'path:/home/black/experimental#hjemConfigurations."black@imac"'`. |
 
@@ -92,17 +91,15 @@ Outputs of this repository:
 | Output | Contents |
 |---|---|
 | `nixosConfigurations.<name>` | one per deployment whose host is `managed = "nixos"` |
-| `systemConfigs.<name>` | one per `managed = "system-manager"` host |
-| `hjemConfigurations."<user>@<name>"` | one per user on a host that is not NixOS; the value `hjem standalone switch` reads |
-| `checks.<platform>.*` | `nixos-<name>`, `system-<name>`, `home-<user>@<name>`, `config`, and `framework-*` (see Checks in section 4) |
-| `packages.<system>.{hjem,system-manager,agenix}` | operator tools at the locked revisions (`agenix` only with secrets enabled) |
-| `packages.<system>.sync-framework-lock` | re-locks `framework/flake.lock` from `flake.lock` (`nix flake lock --reference-lock-file ../flake.lock --output-lock-file flake.lock` inside `framework/`), then compares the two locks path by path (`framework/lib/lock-drift.nix`) and exits non-zero, listing every input path that disagrees; run inside the checkout after `nix flake update` |
+| `hjemConfigurations."<user>@<name>"` | one per user on a manual host; the value `hjem standalone switch` reads |
+| `checks.<platform>.*` | `nixos-<name>`, `home-<user>@<name>`, `config`, and `framework-*` (see Checks in section 4) |
+| `packages.<system>.{hjem,agenix}` | operator tools at the locked revisions (`agenix` only with secrets enabled) |
+| `formatter.<system>` | Alejandra |
 | `agenix-rekey` | read by the agenix CLI; only with secrets enabled |
 
-The framework flake exposes `flakeModules.default`, `lib` and `modules`
-(`homeMod`, `nixos`, `systemManager`); `lib.mkCheck` is the check helper the
-root `checks.nix` uses. `nix flake check` prints `unknown flake output` for
-`modules`, `systemConfigs` and `hjemConfigurations`; that is expected.
+`framework/flake-module.nix` is imported directly by the root flake.
+`nix flake check` may report `hjemConfigurations` as an unknown output; it
+is consumed by Hjem.
 
 ### Evaluation, realization, activation
 
@@ -110,7 +107,7 @@ root `checks.nix` uses. `nix flake check` prints `unknown flake output` for
 |---|---|---|
 | Evaluation | Parse and evaluate the flake and the selected output; type, option and assertion errors appear here. | `nix eval`, `nix flake check --no-build` |
 | Realization | Build derivations into `/nix/store`; nothing is switched. | `nix build`, `nix flake check` |
-| Activation | Change a running system or a home directory. | `nixos-rebuild switch`, `system-manager switch`, `hjem standalone switch` |
+| Activation | Change a running system or a home directory. | `nixos-rebuild switch`, `hjem standalone switch` |
 
 Evaluation never builds anything here: no module reads a generated file back.
 `--option allow-import-from-derivation false` proves it and is part of the
@@ -127,12 +124,8 @@ nix flake check --no-build --all-systems --no-update-lock-file --option allow-im
 # one deployment
 nix build --no-link "$F#checks.x86_64-linux.nixos-desktop"
 
-# the framework's checks against framework/flake.lock
-nix flake check --no-build --all-systems --no-update-lock-file --option allow-import-from-derivation false "$F/framework"
-
-# update the inputs, then make the framework's lock agree (inside the checkout)
+# update the root lock (inside the checkout)
 nix flake update                      # or one input: nix flake update nixpkgs
-nix run .#sync-framework-lock
 
 # what a host is, what is asked of it, what it supplies
 nix eval --json "$F#nixosConfigurations.desktop.config.contract.facts"
@@ -145,7 +138,6 @@ nix eval --raw "$F#nixosConfigurations.desktop.config.hjem.users.black.homeMod.f
 
 # activation
 sudo nixos-rebuild switch --flake "$F#desktop"
-nix run "$F#system-manager" -- switch --flake "$F#<name>" --sudo
 nix run "$F#hjem" -- standalone switch --flake "$F" --flake-attr 'hjemConfigurations."<user>@<name>"'
 ```
 
@@ -153,10 +145,8 @@ nix run "$F#hjem" -- standalone switch --flake "$F" --flake-attr 'hjemConfigurat
 |---|---|
 | `--no-build` | Evaluate check derivations without building them. |
 | `--all-systems` | Also evaluate checks of platforms other than the current one. |
-| `--no-update-lock-file` | Refuse lock-file changes; use it to prove the committed locks are complete. |
+| `--no-update-lock-file` | Refuse lock-file changes; use it to prove the committed lock is complete. |
 | `--no-link` | Build without creating a `result` symlink. |
-| `--reference-lock-file <file>` | Read `<file>` instead of the flake's own `flake.lock`; it only selects the lock to read. `sync-framework-lock` passes `../flake.lock` inside `framework/`, which forwards the root's complete input graph. |
-| `--output-lock-file <file>` | Write the lock to `<file>`. `sync-framework-lock` passes `flake.lock`: with `--reference-lock-file` alone, Nix exits without writing when the graph already matches, leaving `framework/flake.lock` missing or stale. |
 
 ## 3. Module-system notes
 
@@ -166,112 +156,87 @@ nix run "$F#hjem" -- standalone switch --flake "$F" --flake-attr 'hjemConfigurat
 |---|---|---|
 | flake-parts module | `config`, `lib`, `inputs`, `self`; `pkgs` only inside `perSystem` | `flake.nix`, `framework/flake-module.nix` |
 | NixOS module | `config`, `lib`, `pkgs`, `framework`, plus `framework.moduleArgs` | hostConf, `framework/system/**`, `framework/adapters/nixos*.nix` |
-| system-manager module | same arguments, far fewer options | hostConf of such hosts, `framework/system/common` |
 | Hjem user module | `config`, `lib`, `pkgs`, `osConfig` | `framework/adapters/hjem.nix` only |
-| homeMod module | `config`, `lib`, `pkgs`, `facts`, `inputs` (the framework's), `framework`, `secretsDirectory`, plus `framework.moduleArgs` | `framework/home/*.nix`, `users/<user>`, `hosts/<host>/users/<user>.nix` |
+| homeMod module | `config`, `lib`, `pkgs`, `facts`, `inputs` (root inputs), `framework`, `secretsDirectory`, plus `framework.moduleArgs` | `framework/home/*.nix`, `users/<user>`, `hosts/<host>/users/<user>.nix` |
 
 A homeMod module cannot read NixOS options: it is a different module class and
 receives no `osConfig`.
 
-`pkgs` is the same package set on every path: the framework's one `nixpkgs`
-input with `framework.overlays` and `framework.nixpkgsConfig` applied. Hjem
-users inside NixOS get the system's `pkgs`; standalone users get one set per
-platform, built the same way.
+Both delivery paths use the root `nixpkgs` with `framework.overlays` and
+`framework.nixpkgsConfig` applied. Hjem users inside NixOS get the system's
+`pkgs`; standalone users get one set per platform.
 
 ### Traps found in this repository
 
 | Trap | Consequence | What the code does instead |
 |---|---|---|
-| `lib.mkIf false { some.option = …; }` where `some.option` is not declared | "option does not exist", even though the condition is false | Modules are split by class: `system/common` loads under system-manager, `system/nixos` does not |
+| `lib.mkIf false { some.option = …; }` where `some.option` is not declared | "option does not exist", even though the condition is false | Unavailable modules are excluded from `imports`, e.g. the agenix provider when no backend is configured |
 | One module sets `hjem.extraModules` and reads `config.hjem.users` | The user set is silently empty: Hjem builds the type of `users` from `extraModules` | `hjem-register.nix` registers, `nixos-users.nix` reads |
 | `lib.optional cond x` or `map f (attrNames …)` in a definition set, with `cond` derived from the user layer | Forced while definitions are collected: recursion, or an empty result | `lib.mkIf`, or the value of an option |
 | `mkIf false` on an attribute of a freeform set (flake outputs) | The attribute exists and throws when touched | `lib.optionalAttrs` |
 | `builtins.readFile` of a `pkgs.formats` output | A build during evaluation; fails for a foreign platform | `source = format.generate …` |
 | `types.lines` with several definitions of equal priority | Order follows module order, which is not stable | Named sections with an explicit `order` |
-| system-manager's `nixpkgs.overlays` option | It is typed `listOf anything`, and the wrapping it applies breaks an overlay that reads `prev` | The fleet builder passes the overlays as the `overlays` argument of `makeSystemConfig` |
-| `nix flake update` in the root of an input the framework shares | `framework/flake.lock` keeps the old pins on the shared input paths, so the framework's checks run alone test other inputs than the deployed ones | `nix run .#sync-framework-lock` after every update; while shared input paths stay out of sync, the `config` check fails. A root-only input such as `nixpkgs-unstable` touches no shared path |
 | `nixpkgs.legacyPackages.<system>` for users outside NixOS | Overlays and nixpkgs `config` reach NixOS systems but not standalone users | `fleet.nix` builds one package set per platform with `framework.overlays` and `framework.nixpkgsConfig` |
-| A nixpkgs selector separate from the framework's own `nixpkgs` input | system-manager's `makeSystemConfig` captures its own nixpkgs input and has no nixpkgs argument, so a selector could not reach system-manager systems | No selector: every path is built from the framework's `nixpkgs` input, which the root `flake.nix` makes follow its `nixpkgs` (`framework.inputs.nixpkgs.follows = "nixpkgs"`) |
-| An input that stops following the root's `nixpkgs` (for example `system-manager.inputs.nixpkgs` pointed elsewhere) | That input is built from another nixpkgs while everything else looks unchanged: "one nixpkgs" holds only while every `nixpkgs` edge follows the root's | The `config` condition "every input takes nixpkgs from the root" resolves every `nixpkgs` edge in `flake.lock` and fails with `different at: <input paths>`, for example `system-manager/nixpkgs` |
+| An input that does not follow the root's `nixpkgs` | That input can use another nixpkgs while everything else looks unchanged | The `config` check resolves every reachable `nixpkgs` edge in `flake.lock` and reports a mismatch as `different at: <input paths>` |
 | `framework.deployments = { }` | Check platforms come from `systems`, which defaults to the fleet's platforms, so an empty inventory would run no check at all, `checks.config` included, and still pass | The flake module rejects it (`framework.deployments is empty. Add at least one host to deployments.nix`) |
 | `systems` forced to a list without a deployment's platform (`lib.mkForce [ ]`, or another architecture only) | That host's checks never run, and `nix flake check` still reports success | The flake module rejects it (`systems must include every deployment platform (missing: …)`); additional platforms are allowed |
-| Comparing the two lock files as a set of pins | A framework input could borrow a pin from an unrelated root input, for example a stable input pinned to the root's unstable revision, and still look synced | `framework/lib/lock-drift.nix` compares pins along the same dependency path; the `config` check and `sync-framework-lock` both use it |
-| `nix flake lock --reference-lock-file` without `--output-lock-file` | When the graph already matches, Nix exits without writing, leaving `framework/flake.lock` missing or stale | `sync-framework-lock` names `--output-lock-file flake.lock`, then checks the result path by path |
 
 ## 4. This repository: graph and data flow
 
 ### Inputs
 
-The root `flake.nix` pins every dependency; the framework declares the same
-inputs and follows the root's, so the root lock decides what is deployed.
-`nixpkgs-unstable` exists in the root only.
+The root `flake.nix` declares every dependency. Deployments, operator tools
+and framework checks use the same lock.
 
 | Input | Reference | Used for |
 |---|---|---|
 | `nixpkgs` | `github:NixOS/nixpkgs/nixos-26.05` | every host and user; a branch, so `nix flake update nixpkgs` moves all of them |
 | `nixpkgs-unstable` | `github:NixOS/nixpkgs/nixos-unstable` | single packages as `pkgs.unstable.<name>`, through `overlays/unstable.nix`; never a whole host |
-| `flake-parts` | `github:hercules-ci/flake-parts` | both flakes |
+| `flake-parts` | `github:hercules-ci/flake-parts` | assembles the root flake outputs and per-platform checks |
 | `hjem` | `github:feel-co/hjem` | user layer on NixOS (module) and elsewhere (`hjem standalone`) |
-| `system-manager` | `github:numtide/system-manager/release-26.05` | system layer on non-NixOS hosts; its release branch must match the nixpkgs release |
 | `nvf` | `github:NotAShelf/nvf` | `framework/home/nvf.nix` |
 | `agenix`, `agenix-rekey` | `github:ryantm/agenix`, `github:oddlama/agenix-rekey` | secrets provider, imported only when `framework.secrets` is set |
-| `framework` | `path:./framework` | the framework flake; each of its inputs follows the root's |
 
-`framework/flake.lock` is only used when the framework's checks run on their
-own, and it must agree with `flake.lock` at every input path the two share.
-`framework/lib/lock-drift.nix` compares them path by path: it resolves each
-node's input references and `follows` from both lock roots, compares the pins
-along the same dependency path, treats `path` nodes as equal in type only
-(their input edges are still compared), and tolerates cycles. Renamed nodes do
-not count as drift; a pin reached through a different path does.
-`nix run .#sync-framework-lock` runs
-`nix flake lock --reference-lock-file ../flake.lock --output-lock-file flake.lock`
-inside `framework/` and then the same comparison, exiting non-zero with the
-input paths that disagree. The module exports the comparison (`drifted`) and
-its resolver (`resolvePath`); the root's `config` check uses both and the tool
-uses `drifted`, so the tool and the check cannot disagree. The root flake runs
-the framework checks against its own lock as `checks.<system>."framework-*"`.
+The `config` check follows each reachable node's `nixpkgs` edge to its
+lock-local node ID. Direct references are node IDs; `follows` paths are
+resolved from the root. Each edge must land on the same node as the root's
+`nixpkgs` edge. The separate `nixpkgs-unstable` input remains available for
+individual packages through the overlay.
 
 ### Options of the framework flake module
 
-Set under `framework` in the config flake's `flake.nix`; this repository sets
-`root`, `deployments` and `overlays`.
+Set under `framework` in the root `flake.nix`; this repository sets `root`,
+`deployments` and `overlays`.
 
 | Option | Type | Default | Meaning |
 |---|---|---|---|
 | `root` | path | none (required) | directory containing `hosts/` and `users/` |
 | `deployments` | the inventory schema (`framework/lib/inventory.nix`) | `{ }` | which users run on which host; here `import ./deployments.nix`. An empty inventory is rejected (see Traps in section 3) |
-| `overlays` | list of overlays | `[ ]` | nixpkgs overlays for NixOS systems, system-manager systems (as `makeSystemConfig`'s `overlays` argument) and standalone users; here `overlays/unstable.nix` |
-| `nixpkgsConfig` | attribute set | `{ }` | nixpkgs `config` (for example `allowUnfree = true`), applied on the same three paths |
+| `overlays` | list of overlays | `[ ]` | nixpkgs overlays for NixOS systems and standalone users; here `overlays/unstable.nix` |
+| `nixpkgsConfig` | attribute set | `{ }` | nixpkgs `config` (for example `allowUnfree = true`), applied on both delivery paths |
 | `moduleArgs` | attribute set | `{ }` | extra arguments for hostConf, userConf and every other module; `inputs`, `pkgs`, `facts`, `framework`, `secretsDirectory` and `osConfig` are rejected |
 | `frameworkChecks` | bool | `true` | also run the framework's checks against this flake's lock as `checks.<system>."framework-*"` |
 | `secrets` | null or `{ directory; masterIdentities; extraEncryptionPubkeys; }` | `null` | enables the agenix provider on every NixOS host; leave null until a master identity exists |
 
-There is no option to select nixpkgs. Every delivery path is built from the
-framework's own `nixpkgs` input, which the config flake makes follow its
-`nixpkgs`, so the root lock decides. The `config` check fails when any input's
-`nixpkgs` stops following the root's (see Traps in section 3). The guarantee
-is one identical input, not identical content: `.path` and `outPath` are
-metadata and do not prove that two package sets come from the same source, and
-nothing hashes content at evaluation time (spec R9). The flake's `systems` (a
-flake-parts option) defaults to the fleet's platforms; a list that omits one of
-them is rejected (see Traps in section 3).
+There is no separate nixpkgs selector. Both delivery paths use the root
+`nixpkgs` input; the `config` check verifies node identity, not content
+equality. The flake's `systems` defaults to the fleet's platforms; a list
+that omits one of them is rejected.
 
 ### Accounts
 
 `users/<user>/account.nix` is plain data, typed by `framework/lib/accounts.nix`
 for every deployment that lists the user. Accounts are created only on NixOS
 hosts: there the fleet builder turns the file into `sysMod.accounts.<user>`
-definitions. On system-manager and manual hosts the file is type-checked and a
-mistake in it is refused, but no login is created and the distribution's
-logins are left untouched. The host's own block, `sysMod.accounts.<user>` in
-`hosts/<host>/default.nix`, has the same fields plus `groups`.
+definitions. On manual hosts the file is checked but the distribution's
+logins are left untouched. The host's own block, `sysMod.accounts.<user>`
+in `hosts/<host>/default.nix`, has the same fields plus `groups`.
 
 | Field | Type, default | Meaning | Where |
 |---|---|---|---|
 | `description` | string, `""` | full name or purpose | account file; a host may override |
 | `uid` | positive integer or null, `null` | fixed user id; the shared default, so files keep their owner across hosts unless a host overrides it | account file; a host may override (another uid evaluates) |
-| `shell` | `"bash"`, `"fish"` or `"zsh"`; `"bash"` | login shell; `bash` installs `bashInteractive`, whose package name `bash-interactive` counts as `bash` when identities are compared (`framework.lib.accounts.shellIdentity`); `fish` and `zsh` also enable `programs.<shell>` | account file; a host may override |
+| `shell` | `"bash"`, `"fish"` or `"zsh"`; `"bash"` | login shell; `bash` installs `bashInteractive`, whose package name `bash-interactive` counts as `bash` when identities are compared (`framework/lib/accounts.nix`); `fish` and `zsh` also enable `programs.<shell>` | account file; a host may override |
 | `authorizedKeys` | list of strings, `[ ]` | SSH public keys allowed to log in | account file; a host adds its own |
 | `hashedPassword` | string or null, `null` | password hash; readable in the store, so throwaway hosts only | account file or host |
 | `hashedPasswordFile` | string or null, `null` | runtime path of a file holding the hash, for example a secret | account file or host |
@@ -298,17 +263,14 @@ account, `users.mutableUsers` defaults to `false`.
      policy, the listed users' accounts as `sysMod.accounts.<user>`
      definitions, and, if the deployment has users, Hjem with one `homeMod`
      per user;
-   - `system-manager`: `system/common` + hostConf, with the package policy
-     (overlays as `makeSystemConfig`'s `overlays` argument); the users'
-     requirements are passed in as data;
-   - `manual`: nothing for the system.
-   Users on the last two are evaluated on their own, with one package set per
-   platform built with the same policy, and exported as `hjemConfigurations`.
-4. Every evaluation collects requests by source (`system`, `user <name>`),
-   merges them into `contract.wanted`, lets provider modules react, and
-   reconciles against `contract.provides` and the facts. Errors become one
-   failing assertion (or a `throw` for standalone users), warnings become
-   warnings.
+   - `manual`: no system evaluation. Users are evaluated on their own, with
+     one package set per platform under the same policy, and exported as
+     `hjemConfigurations`.
+4. NixOS merges system and enabled user requests by source as `contract.wanted`,
+   lets providers react, then reconciles against `contract.provides` and facts.
+   Manual hosts reconcile their users against `provides.nix` and facts, and
+   give each user their own verdict. Errors become an assertion on NixOS or a
+   `throw` in standalone output; optional misses warn.
 5. Each deployable thing becomes a check for its own platform.
 
 ### Checks
@@ -316,13 +278,11 @@ account, `users.mutableUsers` defaults to `false`.
 | Check | Defined in | What it covers |
 |---|---|---|
 | `nixos-<name>` | `framework/lib/fleet.nix` | the system toplevel of a NixOS deployment |
-| `system-<name>` | `framework/lib/fleet.nix` | a system-manager config |
 | `home-<user>@<name>` | `framework/lib/fleet.nix` | one standalone user's files and packages |
-| `config` | `checks.nix` | the real configuration: `framework/flake.lock` agrees with `flake.lock` at every shared input path (`framework/lib/lock-drift.nix`); every input takes nixpkgs from the root: every node reachable from `flake.lock` that has an input named `nixpkgs` resolves it, through `follows` and node references, to the node the root's own `nixpkgs` resolves to (`resolvePath`), and a failure reads `different at: <input paths>`; `black` is deployed to both reference hosts with the same uid, description and shell on each, taken from `users/black/account.nix` (credentials and keys are not compared; shells compare by identity), and the host decides the groups; `pkgs.unstable` is a newer nixpkgs on every host and reaches the users inside NixOS; the server stays headless; the graphical layer reaches the workstation only; no contract assertion fails |
-| `framework-<check>` | `framework/checks/default.nix` | the framework's checks against the root lock: `flake-inventory`, `lock-graph`, `reconcile-*`, `contract-types`, `facts`, `sections`, `home-*`, `fleet-nixos`, `fleet-servers`, `fleet-refusal`, `fleet-secrets`, `fleet-secret-decrypts`, `fleet-foreign`, `fleet-inventory`, `fleet-accounts`, `fleet-packages`, `fleet-host-<name>` |
+| `config` | `checks.nix` | the real configuration: every reachable `nixpkgs` input resolves to the root's `nixpkgs` node; `black` has the same account identity on all hosts, with groups set by the host; the unstable overlay reaches systems and their users; the server stays headless; the session reaches the workstation only; no contract assertion fails |
+| `framework-<check>` | `framework/checks/default.nix` | synthetic fleet and unit checks against the root lock: `flake-inventory`, `reconcile-*`, `contract-types`, `facts`, `sections`, `home-*`, `fleet-nixos`, `fleet-servers`, `fleet-refusal`, `fleet-secrets`, `fleet-secret-decrypts`, `fleet-foreign` (manual homes), `fleet-inventory`, `fleet-accounts`, `fleet-packages`, `fleet-host-<name>` |
 | `framework-flake-inventory` | `framework/checks/default.nix` | the flake module's refusals: an empty inventory, even without check platforms, and a `systems` list that drops a deployment's platform, whether forced empty or holding only another architecture. Additional platforms are allowed, a nonempty inventory exports its hosts, and a manual host without users keeps its platform |
-| `framework-lock-graph` | `framework/checks/default.nix` | `lock-drift.nix` on fixture locks: the same graph agrees; renamed nodes, follows and cycles preserve it; a stable pin borrowed from the root's unstable input, transitive pin drift, a follows path that borrows another root pin, a missing or extra dependency edge, and a framework input absent from the root are rejected |
-| `framework-fleet-refusal` | `framework/checks/default.nix` | what the synthetic fleet must refuse: an ungated desktop user on a server of every kind, users of one host who disagree, a deployed user without an account, a host that contradicts or rewrites its facts, secrets on a manual host. Disabling a user's Hjem configuration removes their requests but does not waive a deployment's consequence: that user still needs an account |
+| `framework-fleet-refusal` | `framework/checks/default.nix` | refusal of an ungated desktop user on both NixOS and manual servers, users of one host who disagree, a deployed user without an account, a host that contradicts or rewrites its facts, and secrets on a manual host. Disabling Hjem removes the user's requests but does not waive their NixOS account |
 
 The deployment checks are the deployed derivations themselves: evaluating them
 runs the systems' assertions, building them builds the systems. `config` and
@@ -337,21 +297,20 @@ decrypt with the fixture host key.
 | Path | Holds |
 |---|---|
 | `framework/lib/capabilities.nix` | the table of capability kinds; types, merging and reconcile derive from it |
-| `framework/lib/{contract,reconcile,facts,inventory,accounts,typed,check,lock-drift,fleet,home,sections,modules}.nix` | types, pure logic, the builder, the check helper, the path-wise lock comparison |
-| `framework/sync-framework-lock.sh` | the lock tool behind `packages.<system>.sync-framework-lock` |
+| `framework/lib/{contract,reconcile,facts,inventory,accounts,typed,check,fleet,home,sections,modules}.nix` | types, pure logic, the builder and the check helper |
 | `framework/home/` | one module per program: mechanism only |
-| `framework/system/common/` | modules that also load under system-manager |
+| `framework/system/common/` | base system modules for NixOS |
 | `framework/system/nixos/` | NixOS modules; `desktop.nix`, `audio.nix`, `pam.nix` are capability providers; `accounts.nix` turns `sysMod.accounts` into users |
 | `framework/system/optional/` | providers enabled by a flake setting (`agenix.nix`) |
-| `framework/adapters/` | translation only: contract wiring, NixOS, Hjem, standalone, system-manager |
+| `framework/adapters/` | translation only: contract wiring, NixOS, Hjem, standalone |
 | `framework/checks/` | unit checks and the synthetic fleet |
 | `users/black/` | `account.nix` (black's identity, the default on every host), `cli.nix` (every host), `development.nix`, `desktop.nix`, `nvim.nix` (gated on `facts.kind`), plus Hyprland and Quickshell sources |
 | `hosts/common/` | hardware and values shared by the two reference hosts, including their decisions about black's account (groups, guest password) |
 | `hosts/<host>/` | facts, optional report, hostConf, optional per-user override |
-| `flake.nix` | inputs, and the `framework` settings: root, inventory, overlays |
-| `checks.nix` | the `config` check |
+| `flake.nix`, `flake.lock` | root input declarations and pins; `framework` settings: root, inventory, overlays |
+| `checks.nix` | the `config` check, including the root nixpkgs graph guard |
 | `overlays/unstable.nix` | `pkgs.unstable.<name>` from the `nixpkgs-unstable` input |
-| `docs/spec.md` | the architecture spec (v4) |
+| `docs/spec.md` | the architecture spec |
 
 ### Generated user files
 
