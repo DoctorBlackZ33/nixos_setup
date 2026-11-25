@@ -1,12 +1,12 @@
 { config, lib, pkgs, ... }:
 let
   inherit (lib) mkOption types;
-  cfg = config.yazi;
+  cfg = config.homeMod.yazi;
   format = pkgs.formats.toml { };
   yazi = if cfg.package != null then lib.getExe cfg.package else "yazi";
 in
 {
-  options.yazi = {
+  options.homeMod.yazi = {
     enable = lib.mkEnableOption "yazi";
     package = lib.mkPackageOption pkgs "yazi" { nullable = true; };
 
@@ -34,11 +34,11 @@ in
   config = lib.mkIf cfg.enable {
     packages = lib.optional (cfg.package != null) cfg.package;
 
-    files = lib.mkIf (cfg.settings != { }) {
-      ".config/yazi/yazi.toml".source = format.generate "yazi.toml" cfg.settings;
+    xdg.config.files = lib.mkIf (cfg.settings != { }) {
+      "yazi/yazi.toml".source = format.generate "yazi.toml" cfg.settings;
     };
 
-    fish.sections.yazi = lib.mkIf (config.fish.enable && cfg.enableFishIntegration) {
+    homeMod.fish.sections.yazi = lib.mkIf (config.homeMod.fish.enable && cfg.enableFishIntegration) {
       text = ''
         function y
           set -l tmp (mktemp -t "yazi-cwd.XXXXX")

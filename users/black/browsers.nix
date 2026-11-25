@@ -2,7 +2,7 @@
 { lib, facts, ... }:
 {
   config = lib.mkIf (facts.kind == "workstation") {
-    firefox = {
+    homeMod.firefox = {
       enable = true;
       Extensions = {
         adblocker = {

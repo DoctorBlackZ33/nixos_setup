@@ -1,10 +1,10 @@
-# What black's session looks like on this host only (homeMod class).
+# What black's session looks like on this host only.
 { lib, ... }:
 {
-  hyprland.floatingToggleChord = "SUPER + SPACE";
-  hyprland.fragments = lib.mkAfter [ ../../common/hypr-vm.lua ];
+  homeMod.hyprland.floatingToggleChord = "SUPER + SPACE";
+  homeMod.hyprland.fragments = lib.mkAfter [ ../../common/hypr-vm.lua ];
 
-  quickshell.clockPrecision = "Seconds";
-  quickshell.clockFormat = "yyyy-MM-dd HH:mm:ss";
-  quickshell.label = "desktop";
+  homeMod.quickshell.clockPrecision = "Seconds";
+  homeMod.quickshell.clockFormat = "yyyy-MM-dd HH:mm:ss";
+  homeMod.quickshell.label = "desktop";
 }

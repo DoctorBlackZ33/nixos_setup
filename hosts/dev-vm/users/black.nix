@@ -1,5 +1,5 @@
 # What differs for black's session on the Latitude.
 { ... }:
 {
-  quickshell.label = "latitude";
+  homeMod.quickshell.label = "latitude";
 }

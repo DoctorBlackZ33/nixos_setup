@@ -6,10 +6,7 @@ let
   hosts = lib.mapAttrs (_: host: host.config) config.flake.nixosConfigurations;
   packages = lib.mapAttrs (_: host: host.pkgs) config.flake.nixosConfigurations;
 
-  framework = import ./framework/lib {
-    inherit (inputs.nixpkgs) lib;
-    inherit inputs;
-  };
+  framework = import ./framework/lib { inherit (inputs.nixpkgs) lib; };
 
   # Resolve a dependency path from the root to its lock-local node ID.
   # A direct reference is a node ID; a follows path restarts at the root.
@@ -55,13 +52,11 @@ let
   # A compositor session reaches the user: framework/home/hyprland.nix
   # delivers it under ~/.config/hypr/.
   hasSession = host: user:
-    lib.any (lib.hasPrefix ".config/hypr/") (lib.attrNames (hosts.${host}.hjem.users.${user}.homeMod.files or { }));
-
-  # The `pkgs` the system hands its users' homeMod modules (through Hjem and
-  # framework/adapters/hjem.nix). A submodule's value does not carry its
-  # arguments, so they are read from the option type.
-  userPkgs = host:
-    (config.flake.nixosConfigurations.${host}.options.hjem.users.type.getSubOptions [ ]).homeMod.type.functor.payload.specialArgs.pkgs or { };
+    let
+      profile = hosts.${host}.hjem.users.${user};
+    in
+    profile.enable && lib.any (lib.hasPrefix "hypr/")
+      (lib.attrNames (lib.filterAttrs (_: file: file.enable) profile.xdg.config.files));
 in
 {
   perSystem = { pkgs, ... }: {
@@ -78,7 +73,6 @@ in
       "pkgs.unstable is a newer nixpkgs on every host" =
         lib.all (set: set ? unstable && lib.versionOlder set.lib.trivial.release set.unstable.lib.trivial.release)
           (lib.attrValues packages);
-      "users inside NixOS see the same overlay" = userPkgs "desktop" ? unstable;
 
       "the server runs no compositor although black is deployed there" =
         !hosts.server.programs.hyprland.enable && !hosts.server.services.greetd.enable;

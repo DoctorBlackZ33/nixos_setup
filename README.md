@@ -26,10 +26,11 @@ options, outputs, commands and module-system traps.
 └── framework/
     ├── flake-module.nix            # inventory + tree -> outputs, checks, tools
     ├── lib/                        # capabilities, contract, reconcile, facts, accounts, fleet, sections
-    ├── home/<program>.nix          # user-layer modules (class homeMod)
+    ├── home/<program>.nix          # native Hjem modules (homeMod.<program> options)
     ├── system/common/              # base NixOS system modules
     ├── system/nixos/               # NixOS-only system modules and capability providers
     ├── system/optional/            # providers switched on by a flake setting (secrets)
+    ├── standalone.nix             # native Hjem user -> standalone manifest and packages
     ├── adapters/                   # NixOS, Hjem and standalone glue
     └── checks/                     # unit checks and a synthetic fleet
 ```
@@ -48,19 +49,25 @@ never repeats it.
 network backend, sshd, the server baseline, and whether the host offers a
 graphical session at all.
 
+The root flake exports the discovered modules as `modules.nixos` and
+`modules.hjem`. NixOS and standalone import the same Hjem modules, user
+profiles and optional host user overrides.
+
 ## The contract
 
 User modules and hosts say what they need; provider modules supply it and
 report what the system really has; one pure function compares the two.
 
 ```nix
-requires.services.hyprland = { };            # a system service
-requires.portals.gtk = { };                  # a desktop portal backend
-requires.pam.hyprlock = { };                 # a PAM service
-requires.secrets.token = { mode = "0400"; }; # a secret, as a runtime path
-requires.facts."gpu.vendor" = { };           # a host fact that must be known
+homeMod.requires.services.hyprland = { };            # a system service
+homeMod.requires.portals.gtk = { };                  # a desktop portal backend
+homeMod.requires.pam.hyprlock = { };                 # a PAM service
+homeMod.requires.secrets.token = { mode = "0400"; }; # a secret, as a runtime path
+homeMod.requires.facts."gpu.vendor" = { };           # a host fact that must be known
 # every entry accepts `required = false`: a miss then only warns
 ```
+
+Host-level requests still use `contract.requires`.
 
 - Requests keep their source, so an error reads
   `service 'hyprland' is requested by user carol but host 'nas' does not provide it`.
@@ -137,14 +144,16 @@ nix run "$F#hjem" -- standalone switch --flake "$F" --flake-attr 'hjemConfigurat
 ```
 
 **Add a program.** Drop `framework/home/<program>.nix`; it is discovered.
-Structured config uses `settings` typed with `pkgs.formats` and
+Declare program options under `homeMod.<program>`. Use Hjem's `packages`,
+`environment.sessionVariables`, `xdg.config.files` (relative to `$XDG_CONFIG_HOME`)
+and `files` (relative to `$HOME`) for output. Structured config uses `settings` typed with `pkgs.formats` and
 `format.generate` (never read a generated file back); text assembled from
 several modules uses named `sections`. No user-, host- or checkout-specific
 value belongs in it, not even as a default.
 
 Firefox policies are installed by the nixpkgs Firefox package wrapper on
-both NixOS and standalone homes. `firefox.enable = true` requires a
-wrapper-capable `firefox.package`: `null` cannot apply policies to a
+both NixOS and standalone homes. `homeMod.firefox.enable = true` requires a
+wrapper-capable `homeMod.firefox.package`: `null` cannot apply policies to a
 distro-installed binary. Inspect the effective policies at `about:policies`.
 
 **Take a package from unstable.** Every host is built from the one nixpkgs in
@@ -169,7 +178,8 @@ entry in `framework/lib/capabilities.nix` plus its provider.
 **Pass your own inputs to modules.**
 `framework.moduleArgs = { flakeInputs = inputs; };` in `flake.nix` makes
 `flakeInputs` an argument of hostConf and userConf. Names the framework already
-uses (`inputs`, `pkgs`, `facts`, `framework`) are rejected.
+uses (`inputs`, `pkgs`, `facts`, `framework`, `secretsDirectory`, `osConfig`,
+`name`, `hjem-lib`) are rejected.
 
 ## Reference deployments
 
@@ -204,8 +214,8 @@ framework.secrets = {
 ```
 
 and give each NixOS host its SSH host public key as `hostKey` in `facts.nix`.
-A module then requests `requires.secrets.<name> = { };` and reads
-`config.secretPath "<name>"` (`/run/agenix/<name>`); the value never enters the
+A user module requests `homeMod.requires.secrets.<name> = { };` and reads
+`config.homeMod.secretPath "<name>"` (`/run/agenix/<name>`); the value never enters the
 store. `nix run .#agenix -- edit secrets/<name>.age` and
 `nix run .#agenix -- rekey -a` are the operator commands. A secret has exactly
 one reader: the user who asked, or root when the system asked. Only NixOS hosts
@@ -222,7 +232,7 @@ evaluates everything:
 | Check | What it covers |
 |---|---|
 | `nixos-<name>`, `home-<user>@<name>` | the NixOS system toplevel or a standalone user's files and packages |
-| `config` | this configuration (`checks.nix`): every input takes nixpkgs from the root (an input whose `nixpkgs` leads elsewhere is reported as `different at: <input path>`); `black` has the same uid, description and shell on every host (credentials and keys are not compared); `pkgs.unstable` is newer than the base on every host and reaches the users inside NixOS; the server stays headless; the graphical layer reaches the workstation only; no contract assertion fails |
+| `config` | this configuration (`checks.nix`): every input takes nixpkgs from the root (an input whose `nixpkgs` leads elsewhere is reported as `different at: <input path>`); `black` has the same uid, description and shell on every host (credentials and keys are not compared); `pkgs.unstable` is newer than the base on every host; the server stays headless; the graphical layer reaches the workstation only; no contract assertion fails |
 | `framework-*` | framework checks against the same root lock, including the inventory and platform-list guards, account validation and package policy |
 
 Without `--no-build` it also builds every system; `--no-update-lock-file`

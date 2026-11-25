@@ -9,4 +9,10 @@
       (lib.filterAttrs
         (file: type: type == "regular" && lib.hasSuffix ".nix" file)
         (builtins.readDir directory));
+
+  shadowedArgs = args: lib.intersectLists [
+    "framework" "pkgs" "facts" "inputs" "secretsDirectory"
+    "name" "hjem-lib" "osConfig" "osOptions" "utils"
+    "lib" "config" "options" "specialArgs" "_class" "_prefix"
+  ] (lib.attrNames args);
 }

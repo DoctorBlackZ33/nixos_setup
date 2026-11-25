@@ -1,11 +1,11 @@
 { config, lib, pkgs, ... }:
 let
   inherit (lib) mkOption types;
-  cfg = config.zoxide;
+  cfg = config.homeMod.zoxide;
   zoxide = if cfg.package != null then lib.getExe cfg.package else "zoxide";
 in
 {
-  options.zoxide = {
+  options.homeMod.zoxide = {
     enable = lib.mkEnableOption "zoxide";
     package = lib.mkPackageOption pkgs "zoxide" { nullable = true; };
 
@@ -26,7 +26,7 @@ in
   config = lib.mkIf cfg.enable {
     packages = lib.optional (cfg.package != null) cfg.package;
 
-    fish.sections.zoxide = lib.mkIf (config.fish.enable && cfg.enableFishIntegration) {
+    homeMod.fish.sections.zoxide = lib.mkIf (config.homeMod.fish.enable && cfg.enableFishIntegration) {
       text = ''
         if status is-interactive
           ${lib.concatStringsSep " " ([ zoxide "init" "fish" ] ++ cfg.flags)} | source

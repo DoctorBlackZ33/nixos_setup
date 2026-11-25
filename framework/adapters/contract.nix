@@ -1,15 +1,16 @@
 # NixOS contract wiring.
 # Modules write `contract.requires` and `contract.provides`; this file merges
 # the requests, reconciles, and turns the result into assertions and warnings.
-{ config, lib, framework, ... }:
+{ config, lib, framework, facts, ... }:
 let
   inherit (lib) mkOption types;
   inherit (framework) contract reconcile;
   cfg = config.contract;
 
   result = reconcile.reconcile {
-    host = cfg.facts.name;
-    inherit (cfg) requests provides facts;
+    host = facts.name;
+    inherit (cfg) requests provides;
+    inherit facts;
   };
 in
 {
@@ -59,6 +60,8 @@ in
   };
 
   config = {
+    contract.facts = facts;
+
     contract.requests.system = cfg.requires;
 
     contract.wanted = reconcile.merge cfg.requests;
@@ -68,7 +71,7 @@ in
     assertions = lib.mkIf (result.errors != [ ]) [
       {
         assertion = false;
-        message = reconcile.report cfg.facts.name result.errors;
+        message = reconcile.report facts.name result.errors;
       }
     ];
 

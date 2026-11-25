@@ -5,14 +5,13 @@ let
   inherit (lib) mkOption types;
   cfg = config.framework;
 
-  framework = import ./lib {
-    inherit (inputs.nixpkgs) lib;
-    inherit inputs;
-  };
+  framework = import ./lib { inherit (inputs.nixpkgs) lib; };
+  inherit (framework.modules) discover;
 
   fleet = import ./lib/fleet.nix {
     inherit (inputs.nixpkgs) lib;
     inherit framework inputs;
+    inherit (config.flake) modules;
     inherit (cfg) root deployments secrets moduleArgs overlays nixpkgsConfig;
   };
 
@@ -59,7 +58,7 @@ in
         Extra arguments for hostConf, userConf and every other module, for
         example this flake's own inputs under a name of your choice. Names the
         framework provides itself (`inputs`, `pkgs`, `facts`, `framework`,
-        `secretsDirectory`, `osConfig`) are rejected.
+        `secretsDirectory`, `osConfig`, `name`, `hjem-lib`) are rejected.
       '';
     };
 
@@ -111,6 +110,14 @@ in
     else
       {
         inherit (fleet) nixosConfigurations hjemConfigurations;
+        modules = {
+          hjem = discover ./home;
+          # Preserve common-before-NixOS definition order when the fleet
+          # imports the registry, and keep file names in each tier distinct.
+          nixos =
+            lib.mapAttrs' (name: lib.nameValuePair "common-${name}") (discover ./system/common)
+            // lib.mapAttrs' (name: lib.nameValuePair "nixos-${name}") (discover ./system/nixos);
+        };
       }
       # Read by the agenix CLI below (`rekey`, `edit`, `generate`). The output
       # set is freeform, where `mkIf false` would leave an attribute that

@@ -1,13 +1,13 @@
 # Hyprland user configuration. The compositor itself is a system capability
-# (`requires.services.hyprland`), so this module installs no package.
+# (`homeMod.requires.services.hyprland`), so this module installs no package.
 { config, lib, framework, ... }:
 let
   inherit (lib) mkOption types;
   inherit (framework) sections;
-  cfg = config.hyprland;
+  cfg = config.homeMod.hyprland;
 in
 {
-  options.hyprland = {
+  options.homeMod.hyprland = {
     enable = lib.mkEnableOption "the Hyprland user configuration";
 
     settings = mkOption {
@@ -39,7 +39,7 @@ in
   };
 
   config = lib.mkIf cfg.enable {
-    hyprland.sections = {
+    homeMod.hyprland.sections = {
       settings = lib.mkIf (cfg.settings != { }) {
         order = sections.order.before;
         text = "hl.config(${lib.generators.toLua { } cfg.settings})";
@@ -64,12 +64,12 @@ in
       };
     };
 
-    files.".config/hypr/hyprland.lua".text = sections.render {
+    xdg.config.files."hypr/hyprland.lua".text = sections.render {
       inherit (cfg) sections;
       comment = "--";
     };
 
-    requires = {
+    homeMod.requires = {
       services.hyprland = { };
       portals.hyprland = { };
       portals.gtk = { };

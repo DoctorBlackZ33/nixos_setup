@@ -2,14 +2,12 @@
 # requester of the contract. Imported only for deployments that have users, so
 # a server without users carries no Hjem at all.
 { deployedUsers }:
-{ config, lib, ... }:
+{ config, lib, facts, ... }:
 let
   users = lib.filterAttrs (_: user: user.enable) config.hjem.users;
   account = name: config.users.users.${name} or { isNormalUser = false; isSystemUser = false; };
 in
 {
-  imports = [ ./hjem-register.nix ];
-
   contract.requests =
     lib.mapAttrs' (name: user: lib.nameValuePair "user ${name}" user.homeMod.requires) users;
 
@@ -20,7 +18,7 @@ in
     (name: {
       assertion = (account name).isNormalUser || (account name).isSystemUser;
       message = ''
-        host '${config.contract.facts.name}': user '${name}' is deployed here but has no
+        host '${facts.name}': user '${name}' is deployed here but has no
         account. Add users/${name}/account.nix.
       '';
     })

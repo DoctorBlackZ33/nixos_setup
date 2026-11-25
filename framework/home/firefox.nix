@@ -23,7 +23,7 @@
 { config, lib, pkgs, ... }:
 let
   inherit (lib) mkOption types;
-  cfg = config.firefox;
+  cfg = config.homeMod.firefox;
   searchEngine = if cfg.DefaultSearchEngine == "ddg" then "DuckDuckGo" else cfg.DefaultSearchEngine;
   policies = {
     AppAutoUpdate = cfg.AppAutoUpdate;
@@ -52,7 +52,7 @@ let
   };
 in
 {
-  options.firefox = {
+  options.homeMod.firefox = {
     enable = lib.mkEnableOption "the Firefox user configuration";
     package = lib.mkPackageOption pkgs "firefox" { nullable = true; };
     #TODO: add settings and sections if userChrome.css is wanted
@@ -116,7 +116,7 @@ in
   config = lib.mkIf cfg.enable {
     packages = [
       (if cfg.package == null then
-        throw "firefox.enable requires a nixpkgs Firefox wrapper package; firefox.package = null cannot install enterprise policies. Set firefox.enable = false to emit no package or configuration."
+        throw "homeMod.firefox.enable requires a nixpkgs Firefox wrapper package; homeMod.firefox.package = null cannot install enterprise policies. Set homeMod.firefox.enable = false to emit no package or configuration."
       else cfg.package.override (previous: {
         extraPolicies = lib.recursiveUpdate (previous.extraPolicies or { }) policies;
       }))

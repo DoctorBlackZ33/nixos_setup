@@ -2,14 +2,14 @@
 let
   inherit (lib) mkOption types;
   inherit (framework) sections;
-  cfg = config.quickshell;
+  cfg = config.homeMod.quickshell;
 
-  directory = ".config/quickshell/${cfg.activeConfig}";
+  directory = "quickshell/${cfg.activeConfig}";
 
   indent = text: lib.concatMapStringsSep "\n" (line: "    ${line}") (lib.splitString "\n" text);
 in
 {
-  options.quickshell = {
+  options.homeMod.quickshell = {
     enable = lib.mkEnableOption "Quickshell";
     package = lib.mkPackageOption pkgs "quickshell" { nullable = true; };
 
@@ -55,13 +55,13 @@ in
   config = lib.mkIf cfg.enable {
     packages = lib.optional (cfg.package != null) cfg.package;
 
-    quickshell.sections.policy.text = ''
+    homeMod.quickshell.sections.policy.text = ''
       readonly property string label: ${builtins.toJSON cfg.label}
       readonly property int clockPrecision: SystemClock.${cfg.clockPrecision}
       readonly property string clockFormat: ${builtins.toJSON cfg.clockFormat}
     '';
 
-    files =
+    xdg.config.files =
       lib.mapAttrs' (name: file: lib.nameValuePair "${directory}/${name}" { inherit (file) source; }) cfg.files
       // {
         "${directory}/DesktopPolicy.qml".text = ''

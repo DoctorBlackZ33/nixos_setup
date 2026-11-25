@@ -134,7 +134,7 @@ nix eval --json "$F#nixosConfigurations.desktop.config.contract.wanted" \
   --apply 'w: builtins.mapAttrs (_: kind: builtins.mapAttrs (_: want: want.sources) kind) w'
 
 # a generated user file
-nix eval --raw "$F#nixosConfigurations.desktop.config.hjem.users.black.homeMod.files.\".config/hypr/hyprland.lua\".text"
+nix eval --raw "$F#nixosConfigurations.desktop.config.hjem.users.black.xdg.config.files.\"hypr/hyprland.lua\".text"
 
 # activation
 sudo nixos-rebuild switch --flake "$F#desktop"
@@ -155,12 +155,12 @@ nix run "$F#hjem" -- standalone switch --flake "$F" --flake-attr 'hjemConfigurat
 | Scope | Arguments | Files |
 |---|---|---|
 | flake-parts module | `config`, `lib`, `inputs`, `self`; `pkgs` only inside `perSystem` | `flake.nix`, `framework/flake-module.nix` |
-| NixOS module | `config`, `lib`, `pkgs`, `framework`, plus `framework.moduleArgs` | hostConf, `framework/system/**`, `framework/adapters/nixos*.nix` |
-| Hjem user module | `config`, `lib`, `pkgs`, `osConfig` | `framework/adapters/hjem.nix` only |
-| homeMod module | `config`, `lib`, `pkgs`, `facts`, `inputs` (root inputs), `framework`, `secretsDirectory`, plus `framework.moduleArgs` | `framework/home/*.nix`, `users/<user>`, `hosts/<host>/users/<user>.nix` |
+| NixOS module | `config`, `lib`, `pkgs`, `facts`, `framework`, root `inputs`, plus `framework.moduleArgs` | hostConf, `framework/system/**`, `framework/adapters/nixos*.nix` |
+| Hjem user module | `config`, `lib`, `pkgs`, `hjem-lib`, `name`, `facts`, root `inputs`, `framework`, `secretsDirectory`, plus `framework.moduleArgs` | `framework/home/*.nix`, `users/<user>`, `hosts/<host>/users/<user>.nix` |
 
-A homeMod module cannot read NixOS options: it is a different module class and
-receives no `osConfig`.
+Portable Hjem modules do not use the `osConfig` or NixOS-only options that
+upstream Hjem adds on NixOS. Both paths receive the same resolved `facts` as a
+special argument; only NixOS may supply a non-null `secretsDirectory`.
 
 Both delivery paths use the root `nixpkgs` with `framework.overlays` and
 `framework.nixpkgsConfig` applied. Hjem users inside NixOS get the system's
@@ -259,13 +259,14 @@ account, `users.mutableUsers` defaults to `false`.
    unknown.
 3. `framework/lib/fleet.nix` validates names and files and types the account
    file of every listed user, then builds what `facts.managed` asks for:
-   - `nixos`: `system/common` + `system/nixos` + hostConf + the package
-     policy, the listed users' accounts as `sysMod.accounts.<user>`
-     definitions, and, if the deployment has users, Hjem with one `homeMod`
-     per user;
-   - `manual`: no system evaluation. Users are evaluated on their own, with
-     one package set per platform under the same policy, and exported as
-     `hjemConfigurations`.
+   - `nixos`: `modules.nixos` + hostConf + the package policy, the listed
+     users' accounts as `sysMod.accounts.<user>` definitions, and, if the
+     deployment has users, `modules.hjem` and each user's modules registered
+     with NixOS Hjem;
+   - `manual`: no system evaluation. `framework/standalone.nix` evaluates
+     Hjem's common user options, the same `modules.hjem` registry and user
+     modules, and exports the native manifest and packages as
+     `hjemConfigurations`, with one package set per platform under the same policy.
 4. NixOS merges system and enabled user requests by source as `contract.wanted`,
    lets providers react, then reconciles against `contract.provides` and facts.
    Manual hosts reconcile their users against `provides.nix` and facts, and
@@ -279,7 +280,7 @@ account, `users.mutableUsers` defaults to `false`.
 |---|---|---|
 | `nixos-<name>` | `framework/lib/fleet.nix` | the system toplevel of a NixOS deployment |
 | `home-<user>@<name>` | `framework/lib/fleet.nix` | one standalone user's files and packages |
-| `config` | `checks.nix` | the real configuration: every reachable `nixpkgs` input resolves to the root's `nixpkgs` node; `black` has the same account identity on all hosts, with groups set by the host; the unstable overlay reaches systems and their users; the server stays headless; the session reaches the workstation only; no contract assertion fails |
+| `config` | `checks.nix` | the real configuration: every reachable `nixpkgs` input resolves to the root's `nixpkgs` node; `black` has the same account identity on all hosts, with groups set by the host; the unstable overlay reaches every system; the server stays headless; the session reaches the workstation only; no contract assertion fails |
 | `framework-<check>` | `framework/checks/default.nix` | synthetic fleet and unit checks against the root lock: `flake-inventory`, `reconcile-*`, `contract-types`, `facts`, `sections`, `home-*`, `fleet-nixos`, `fleet-servers`, `fleet-refusal`, `fleet-secrets`, `fleet-secret-decrypts`, `fleet-foreign` (manual homes), `fleet-inventory`, `fleet-accounts`, `fleet-packages`, `fleet-host-<name>` |
 | `framework-flake-inventory` | `framework/checks/default.nix` | the flake module's refusals: an empty inventory, even without check platforms, and a `systems` list that drops a deployment's platform, whether forced empty or holding only another architecture. Additional platforms are allowed, a nonempty inventory exports its hosts, and a manual host without users keeps its platform |
 | `framework-fleet-refusal` | `framework/checks/default.nix` | refusal of an ungated desktop user on both NixOS and manual servers, users of one host who disagree, a deployed user without an account, a host that contradicts or rewrites its facts, and secrets on a manual host. Disabling Hjem removes the user's requests but does not waive their NixOS account |
@@ -297,12 +298,13 @@ decrypt with the fixture host key.
 | Path | Holds |
 |---|---|
 | `framework/lib/capabilities.nix` | the table of capability kinds; types, merging and reconcile derive from it |
-| `framework/lib/{contract,reconcile,facts,inventory,accounts,typed,check,fleet,home,sections,modules}.nix` | types, pure logic, the builder and the check helper |
+| `framework/lib/{contract,reconcile,facts,inventory,accounts,typed,check,fleet,sections,modules}.nix` | types, pure logic, the builder and the check helper |
 | `framework/home/` | one module per program: mechanism only |
 | `framework/system/common/` | base system modules for NixOS |
 | `framework/system/nixos/` | NixOS modules; `desktop.nix`, `audio.nix`, `pam.nix` are capability providers; `accounts.nix` turns `sysMod.accounts` into users |
 | `framework/system/optional/` | providers enabled by a flake setting (`agenix.nix`) |
-| `framework/adapters/` | translation only: contract wiring, NixOS, Hjem, standalone |
+| `framework/adapters/` | NixOS/Hjem registration and account wiring; transitional contract reconciliation |
+| `framework/standalone.nix` | native Hjem user evaluation and version 3 manifest conversion |
 | `framework/checks/` | unit checks and the synthetic fleet |
 | `users/black/` | `account.nix` (black's identity, the default on every host), `cli.nix` (every host), `development.nix`, `desktop.nix`, `nvim.nix` (gated on `facts.kind`), plus Hyprland and Quickshell sources |
 | `hosts/common/` | hardware and values shared by the two reference hosts, including their decisions about black's account (groups, guest password) |
@@ -314,7 +316,10 @@ decrypt with the fixture host key.
 
 ### Generated user files
 
-Paths are relative to the home directory.
+`xdg.config.files` keys are relative to the user's XDG config directory;
+`files` keys are relative to the home directory. The same native Hjem options
+apply on NixOS and standalone; standalone writes a sorted
+`environment.d/60-home.conf` when `environment.sessionVariables` is nonempty.
 
 | Kind | Mechanism | Examples |
 |---|---|---|
@@ -323,7 +328,7 @@ Paths are relative to the home directory.
 | Sources | paths handed through unchanged | Hyprland fragments, Quickshell trees |
 
 `hyprland.lua` sections, in order: `settings` (`hl.config` from
-`hyprland.settings`), `sources` (`dofile` per fragment), `policy` (the
+`homeMod.hyprland.settings`), `sources` (inlined fragments), `policy` (the
 floating-toggle chord, if set), `startup`.
 
 ## 5. Further reference

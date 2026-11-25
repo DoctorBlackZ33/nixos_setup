@@ -1,10 +1,10 @@
 { config, lib, pkgs, ... }:
 let
-  cfg = config.fuzzel;
+  cfg = config.homeMod.fuzzel;
   format = pkgs.formats.ini { };
 in
 {
-  options.fuzzel = {
+  options.homeMod.fuzzel = {
     enable = lib.mkEnableOption "fuzzel";
     package = lib.mkPackageOption pkgs "fuzzel" { nullable = true; };
 
@@ -22,8 +22,8 @@ in
   config = lib.mkIf cfg.enable {
     packages = lib.optional (cfg.package != null) cfg.package;
 
-    files = lib.mkIf (cfg.settings != { }) {
-      ".config/fuzzel/fuzzel.ini".source = format.generate "fuzzel.ini" cfg.settings;
+    xdg.config.files = lib.mkIf (cfg.settings != { }) {
+      "fuzzel/fuzzel.ini".source = format.generate "fuzzel.ini" cfg.settings;
     };
   };
 }

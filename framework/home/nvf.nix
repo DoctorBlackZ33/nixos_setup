@@ -3,7 +3,7 @@
 { config, lib, pkgs, inputs, ... }:
 let
   inherit (lib) mkOption types;
-  cfg = config.nvf;
+  cfg = config.homeMod.nvf;
 
   editor = inputs.nvf.lib.nvim.neovimConfiguration {
     inherit pkgs;
@@ -11,7 +11,7 @@ let
   };
 in
 {
-  options.nvf = {
+  options.homeMod.nvf = {
     enable = lib.mkEnableOption "Neovim built with nvf";
 
     settings = mkOption {
@@ -23,7 +23,7 @@ in
     package = mkOption {
       type = types.nullOr types.package;
       default = editor.neovim;
-      defaultText = lib.literalExpression "the nvf build of `nvf.settings`";
+      defaultText = lib.literalExpression "the nvf build of `homeMod.nvf.settings`";
       description = "Editor package; null when it is installed elsewhere.";
     };
   };

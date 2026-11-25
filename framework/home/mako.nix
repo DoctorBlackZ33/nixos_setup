@@ -1,10 +1,10 @@
 { config, lib, pkgs, ... }:
 let
-  cfg = config.mako;
+  cfg = config.homeMod.mako;
   format = pkgs.formats.iniWithGlobalSection { };
 in
 {
-  options.mako = {
+  options.homeMod.mako = {
     enable = lib.mkEnableOption "mako";
     package = lib.mkPackageOption pkgs "mako" { nullable = true; };
 
@@ -19,8 +19,8 @@ in
   config = lib.mkIf cfg.enable {
     packages = lib.optional (cfg.package != null) cfg.package;
 
-    files = lib.mkIf (cfg.settings != { }) {
-      ".config/mako/config".source = format.generate "mako-config" cfg.settings;
+    xdg.config.files = lib.mkIf (cfg.settings != { }) {
+      "mako/config".source = format.generate "mako-config" cfg.settings;
     };
   };
 }

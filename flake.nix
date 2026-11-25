@@ -35,6 +35,7 @@
   outputs = inputs @ { flake-parts, ... }:
     flake-parts.lib.mkFlake { inherit inputs; } {
       imports = [
+        flake-parts.flakeModules.modules
         ./framework/flake-module.nix
         ./checks.nix
       ];

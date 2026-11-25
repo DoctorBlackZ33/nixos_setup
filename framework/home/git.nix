@@ -1,10 +1,10 @@
 { config, lib, pkgs, ... }:
 let
-  cfg = config.git;
+  cfg = config.homeMod.git;
   format = pkgs.formats.gitIni { listsAsDuplicateKeys = true; };
 in
 {
-  options.git = {
+  options.homeMod.git = {
     enable = lib.mkEnableOption "git";
     package = lib.mkPackageOption pkgs "git" { nullable = true; };
 
@@ -19,6 +19,6 @@ in
   config = lib.mkIf cfg.enable {
     packages = lib.optional (cfg.package != null) cfg.package;
 
-    files.".config/git/config".source = format.generate "git-config" cfg.settings;
+    xdg.config.files."git/config".source = format.generate "git-config" cfg.settings;
   };
 }

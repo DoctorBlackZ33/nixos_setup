@@ -5,7 +5,7 @@
 let
   inherit (pkgs) lib;
 
-  framework = import ../lib { inherit lib inputs; };
+  framework = import ../lib { inherit lib; };
   inherit (framework) contract reconcile sections;
 
   mkCheck = framework.mkCheck pkgs;
@@ -138,16 +138,27 @@ let
   };
 
   # --- user layer ---------------------------------------------------------
-  evalHome = modules: framework.home.eval { inherit pkgs facts modules; };
+  inherit (inputs.self) modules;
+  standalone = import ../standalone.nix { inherit lib framework inputs; };
+  evalHomeWith = moduleArgs: homeModules: standalone {
+    inherit pkgs facts homeModules;
+    modules = modules.hjem;
+    user = "fixture";
+    home = "/home/fixture";
+    inherit moduleArgs;
+  };
+  evalHome = evalHomeWith { };
 
-  realised = home:
-    lib.mapAttrs (_: source: "${source}") (framework.home.materialise pkgs home.files);
-
-  programModules = lib.remove "core" (lib.attrNames framework.home.modules);
+  filesOf = profile: profile.configuration.manifest.files;
+  fileAt = target: files: lib.findFirst (file: file.target == target) null files;
+  configFile = profile: path: fileAt "/home/fixture/.config/${path}" (filesOf profile);
+  storeSources = profile: lib.all
+    (file: lib.hasPrefix "${builtins.storeDir}/" "${file.source}") (filesOf profile);
+  programModules = lib.remove "core" (lib.attrNames modules.hjem);
 
   hyprland = evalHome [
     {
-      hyprland = {
+      homeMod.hyprland = {
         enable = true;
         settings.general.gaps_in = 5;
         fragments = [ ./fragment.lua ];
@@ -156,32 +167,34 @@ let
       };
     }
   ];
-  hyprlandLua = hyprland.files.".config/hypr/hyprland.lua".text;
+  hyprlandLua = (configFile hyprland "hypr/hyprland.lua").source.text;
 
-  overridden = (evalHome [
+  overridden = evalHome [
     {
-      hyprland.enable = true;
-      hyprland.sections.policy = lib.mkForce {
+      homeMod.hyprland.enable = true;
+      homeMod.hyprland.sections.policy = lib.mkForce {
         order = sections.order.early;
         text = "-- replaced";
       };
     }
-  ]).files.".config/hypr/hyprland.lua".text;
+  ];
 
   shell = evalHome [
     {
-      environment.EDITOR = "nvim";
-      fish.enable = true;
-      fish.aliases.ll = "ls -lah";
-      git.enable = true;
-      gh.enable = true;
-      direnv.enable = true;
-      yazi.enable = true;
-      yazi.settings.mgr.show_hidden = true;
-      zoxide.enable = true;
+      environment.sessionVariables.EDITOR = "nvim";
+      homeMod = {
+        fish.enable = true;
+        fish.aliases.ll = "ls -lah";
+        git.enable = true;
+        gh.enable = true;
+        direnv.enable = true;
+        yazi.enable = true;
+        yazi.settings.mgr.show_hidden = true;
+        zoxide.enable = true;
+      };
     }
   ];
-  fishConfig = shell.files.".config/fish/config.fish".text;
+  fishConfig = (configFile shell "fish/config.fish").source.text;
 
   # Sections as modules define them: through the option type.
   typedSections = definitions:
@@ -194,7 +207,7 @@ let
 
   bar = evalHome [
     {
-      quickshell = {
+      homeMod.quickshell = {
         enable = true;
         activeConfig = "check";
         clockPrecision = "Seconds";
@@ -202,6 +215,27 @@ let
       };
     }
   ];
+
+  nativeFiles = evalHome [{
+    files."home".text = "home";
+    files.subdirectory.type = "directory";
+    files."skipped".enable = false;
+    xdg.cache.files."cache".text = "cache";
+    xdg.config.files."config".text = "config";
+    xdg.data.files."data".source = ./fleet/hosts/common;
+    xdg.state.files."state".text = "state";
+    environment.sessionVariables = {
+      SECOND = [ "one" "two" ];
+      FIRST = "a b";
+    };
+  }];
+  disabledHome = evalHome [{
+    enable = false;
+    assertions = [{ assertion = false; message = "an inactive profile must not be checked"; }];
+    files."ignored".text = "ignored";
+    packages = [ pkgs.hello ];
+    homeMod.requires.services.hyprland = { };
+  }];
 
   # --- synthetic fleet ----------------------------------------------------
   inventory = import ./fleet/deployments.nix;
@@ -213,7 +247,7 @@ let
   };
 
   buildFleet = { deployments, ... }@args: import ../lib/fleet.nix ({
-    inherit lib framework inputs secrets;
+    inherit lib framework inputs modules secrets;
     root = ./fleet;
   } // args // {
     deployments = framework.inventory.eval deployments;
@@ -222,7 +256,7 @@ let
 
   # Exercise the root flake's framework module, including overrides of systems.
   configFlake = settings: modules: inputs.flake-parts.lib.mkFlake { inherit inputs; } {
-    imports = [ ../flake-module.nix ] ++ modules;
+    imports = [ inputs.flake-parts.flakeModules.modules ../flake-module.nix ] ++ modules;
     framework = {
       root = ./fleet;
       frameworkChecks = false;
@@ -260,11 +294,14 @@ let
   home = name: fleet.hjemConfigurations.${name};
   targetsOf = name: map (file: file.target) (home name).manifest.files;
   hjemUser = host: user: (nixos host).hjem.users.${user};
-  userFiles = host: user: (hjemUser host user).homeMod.files;
+  userConfigFiles = host: user: (hjemUser host user).xdg.config.files;
   systemPackages = name: map lib.getName (nixos name).environment.systemPackages;
   failing = config: map (assertion: assertion.message) (lib.filter (assertion: !assertion.assertion) config.assertions);
 
   serverWithDesktopUser = (rejected "nixos-server").nixosConfigurations.nixos-server;
+  escapedNixos = fleet.nixosConfigurations.srv-2.extendModules {
+    modules = [{ hjem.users.bob.files."../outside".text = "x"; }];
+  };
 
   # --- accounts -----------------------------------------------------------
   nixosHosts = lib.attrNames fleet.nixosConfigurations;
@@ -299,17 +336,17 @@ let
     man-srv.users = [ "ivan" ];
   };
   withPolicy = buildFleet {
-    overlays = [ (final: prev: { fleetMarker = prev.hello; }) ];
+    overlays = [ (final: _: { fleetMarker = final.writeShellScriptBin "fleet-marker" "echo fleet-marker"; }) ];
     nixpkgsConfig.allowUnfree = true;
     deployments = ivanEverywhere;
   };
   withoutPolicy = fleetOf ivanEverywhere;
 
   installedBy = fleet: {
-    nixos = map lib.getName fleet.nixosConfigurations.srv-1.config.hjem.users.ivan.packages;
+    nixos = map lib.getName fleet.nixosConfigurations.srv-1.config.users.users.ivan.packages;
     manual = map lib.getName fleet.hjemConfigurations."ivan@man-srv".packages;
   };
-  followsPolicy = names: lib.elem "hello" names && lib.elem "cowsay" names;
+  followsPolicy = names: lib.elem "fleet-marker" names && lib.elem "cowsay" names;
 in
 {
   flake-inventory = mkCheck "flake-inventory" {
@@ -441,11 +478,12 @@ in
       builtins.match ".*SECTION: settings.*SECTION: sources.*SECTION: policy.*SECTION: startup.*" hyprlandLua != null;
     "the chord is a value" = lib.hasInfix "hl.bind(\"SUPER + SPACE\"" hyprlandLua;
     "startup commands are emitted" = lib.hasInfix "quickshell --config check" hyprlandLua;
-    "a section can be replaced by name" = lib.hasPrefix "-- SECTION: policy\n-- replaced" overridden;
+    "a section can be replaced by name" =
+      lib.hasPrefix "-- SECTION: policy\n-- replaced" (configFile overridden "hypr/hyprland.lua").source.text;
     "it needs the compositor" = hyprland.requires.services ? hyprland;
     "it needs its portals" = hyprland.requires.portals ? hyprland && hyprland.requires.portals ? gtk;
     "it needs a GPU" = hyprland.requires.facts ? "gpu.vendor";
-    "it installs no compositor package" = hyprland.packages == [ ];
+    "it installs no compositor package" = hyprland.configuration.packages == [ ];
   };
 
   home-shell = mkCheck "home-shell" {
@@ -454,37 +492,79 @@ in
     "integrations follow settings, direnv last" =
       builtins.match ".*SECTION: settings.*SECTION: environment.*SECTION: yazi.*SECTION: zoxide.*SECTION: direnv.*" fishConfig != null;
     "gh becomes the git credential helper" =
-      lib.hasSuffix "/bin/gh auth git-credential"
-        (lib.last shell.git.settings.credential."https://github.com".helper);
-    "settings become a generated file" = shell.files ? ".config/yazi/yazi.toml";
-    "no settings, no file" = !((evalHome [ { yazi.enable = true; } ]).files ? ".config/yazi/yazi.toml");
-    "files are relative to the home directory" = lib.all (lib.hasPrefix ".config/") (lib.attrNames shell.files);
-    "every file realises without evaluation-time builds" = lib.all lib.isString (lib.attrValues (realised shell));
+      lib.hasInfix "/bin/gh auth git-credential" (configFile shell "git/config").source.text;
+    "settings become a generated file" = configFile shell "yazi/yazi.toml" != null;
+    "no settings, no file" = configFile (evalHome [ { homeMod.yazi.enable = true; } ]) "yazi/yazi.toml" == null;
+    "files are relative to the XDG config directory" =
+      lib.all (file: lib.hasPrefix "/home/fixture/.config/" file.target) (filesOf shell);
+    "every file has a store source without evaluation-time builds" = storeSources shell;
     "a file outside the home directory is rejected" =
-      fails (evalHome [ { files."../outside".text = "x"; } ]).files
-      && fails (evalHome [ { files."/etc/outside".text = "x"; } ]).files;
+      fails (evalHome [ { files."../outside".text = "x"; } ]).configuration.manifest.version
+      && fails (evalHome [ { files."/etc/outside".text = "x"; } ]).configuration.manifest.version
+      && fails escapedNixos.config.system.build.toplevel.drvPath;
     "a file with both text and source is rejected" =
-      fails (evalHome [ { files."both" = { text = "x"; source = ./default.nix; }; } ]).files;
-    "without a secrets backend there is no secret path" = fails (shell.secretPath "token");
+      fails (builtins.toJSON (filesOf (evalHome [ { files."both" = { text = "x"; source = ./default.nix; }; } ])));
+    "without a secrets backend there is no secret path" =
+      fails (builtins.toJSON (filesOf (evalHome [
+        ({ config, ... }: { files."token".text = config.homeMod.secretPath "token"; })
+      ])));
     "a misspelled option is rejected" = fails (evalHome [
       {
-        fish.enable = true;
-        fish.alaises.ll = "ls";
+        homeMod.fish.enable = true;
+        homeMod.fish.alaises.ll = "ls";
       }
-    ]).files;
+    ]).configuration.manifest.version;
   };
 
   home-quickshell = mkCheck "home-quickshell" {
     "policy is generated" =
-      lib.hasInfix "clockPrecision: SystemClock.Seconds" bar.files.".config/quickshell/check/DesktopPolicy.qml".text;
-    "the label is quoted" = lib.hasInfix "label: \"check\"" bar.files.".config/quickshell/check/DesktopPolicy.qml".text;
-    "an invalid precision is rejected" = fails (evalHome [
+      lib.hasInfix "clockPrecision: SystemClock.Seconds" (configFile bar "quickshell/check/DesktopPolicy.qml").source.text;
+    "the label is quoted" =
+      lib.hasInfix "label: \"check\"" (configFile bar "quickshell/check/DesktopPolicy.qml").source.text;
+    "an invalid precision is rejected" = fails ((configFile (evalHome [
       {
-        quickshell.enable = true;
-        quickshell.clockPrecision = "Sometimes";
+        homeMod.quickshell.enable = true;
+        homeMod.quickshell.clockPrecision = "Sometimes";
       }
-    ]).files;
+    ]) "quickshell/default/DesktopPolicy.qml").source.text);
     "it asks nothing from the host" = bar.requires == requires { };
+  };
+
+  home-native = mkCheck "home-native" {
+    "the files are enabled and ordered like the NixOS manifest" =
+      nativeFiles.configuration.manifest.version == 3
+      && map (file: file.target) (filesOf nativeFiles) == [
+        "/home/fixture/home"
+        "/home/fixture/subdirectory"
+        "/home/fixture/.cache/cache"
+        "/home/fixture/.config/config"
+        "/home/fixture/.config/environment.d/60-home.conf"
+        "/home/fixture/.local/share/data"
+        "/home/fixture/.local/state/state"
+      ];
+    "a native directory entry needs no source in the manifest or closure" =
+      let
+        directory = fileAt "/home/fixture/subdirectory" (filesOf nativeFiles);
+      in
+      directory.type == "directory" && !(directory ? source) && evaluates nativeFiles.closure;
+    "standalone environment values are rendered in sorted order" =
+      (configFile nativeFiles "environment.d/60-home.conf").source.text == "FIRST=\"a b\"\nSECOND=\"one:two\"\n";
+    "only a nonempty environment yields an environment.d file" =
+      configFile (evalHome [ ]) "environment.d/60-home.conf" == null;
+    "a duplicate target is refused across the home and XDG groups" =
+      fails (evalHome [{
+        files.".config/conflict".text = "first";
+        xdg.config.files."conflict".text = "second";
+      }]).configuration.manifest.version;
+    "an enabled user's assertions are enforced" =
+      fails (evalHome [{
+        assertions = [{ assertion = false; message = "fixture assertion"; }];
+      }]).configuration.manifest.version;
+    "direct standalone calls refuse reserved module arguments" =
+      lib.all (name: fails (evalHomeWith { ${name} = null; } [ ]).configuration.manifest.version)
+        [ "name" "hjem-lib" "osOptions" "utils" ];
+    "a disabled profile delivers no files or packages and asks for nothing" =
+      filesOf disabledHome == [ ] && disabledHome.configuration.packages == [ ] && disabledHome.requires == requires { };
   };
 }
 // lib.listToAttrs (map
@@ -492,10 +572,10 @@ in
   (name: lib.nameValuePair "home-module-${name}" (mkCheck "home-module-${name}" {
     "enabling only ${name} evaluates" =
       let
-        enabled = evalHome [ { ${name}.enable = true; } ];
+        enabled = evalHome [ { homeMod.${name}.enable = true; } ];
       in
-      lib.all lib.isString (lib.attrValues (realised enabled))
-      && lib.all evaluates enabled.packages
+      storeSources enabled
+      && lib.all evaluates enabled.configuration.packages
       && enabled.requires ? services;
   }))
   programModules)
@@ -508,14 +588,14 @@ in
     "the contract holds" = failing (nixos "ws-1") == [ ];
     "files are delivered through Hjem" =
       lib.hasPrefix builtins.storeDir
-        "${(hjemUser "ws-1" "alice").files.".config/hypr/hyprland.lua".source or ""}";
+        "${(userConfigFiles "ws-1" "alice")."hypr/hyprland.lua".source or ""}";
     "packages are delivered through Hjem" = lib.elem "fish" (map lib.getName (hjemUser "ws-1" "alice").packages);
     "environment is delivered through Hjem" =
       ((hjemUser "ws-1" "alice").environment.sessionVariables.EDITOR or null) == "vi";
     "a host can ask for audio itself" =
       (nixos "ws-3").services.pipewire.enable && (nixos "ws-3").security.rtkit.enable && !(nixos "ws-3").programs.hyprland.enable;
     "a host override reaches the user" =
-      lib.hasInfix "SUPER + SPACE" (userFiles "ws-2" "alice").".config/hypr/hyprland.lua".text;
+      lib.hasInfix "SUPER + SPACE" (userConfigFiles "ws-2" "alice")."hypr/hyprland.lua".text;
     "the greeter follows the compositor" =
       lib.hasInfix "start-hyprland" (nixos "ws-2").services.greetd.settings.default_session.command;
     "development tools are opt-in" = lib.elem "gcc-wrapper" (systemPackages "ws-2") && !(lib.elem "gcc-wrapper" (systemPackages "ws-1"));
@@ -524,6 +604,7 @@ in
 
   fleet-servers = mkCheck "fleet-servers" {
     "a server without users evaluates" = evaluates fleet.nixosConfigurations.srv-1.config.system.build.toplevel;
+    "Hjem is not instantiated without inventory users" = !(fleet.nixosConfigurations.srv-1.options ? hjem);
     "a server stays headless" =
       !(nixos "srv-2").programs.hyprland.enable && !(nixos "srv-2").hardware.graphics.enable && !(nixos "srv-2").services.pipewire.enable;
     "a server gets no compilers" = !(lib.elem "gcc-wrapper" (systemPackages "srv-2"));
@@ -532,7 +613,7 @@ in
     "a server uses networkd" = (nixos "srv-1").networking.useNetworkd && !(nixos "srv-1").networking.networkmanager.enable;
     "a workstation uses NetworkManager" = (nixos "ws-1").networking.networkmanager.enable;
     "a gated desktop user is harmless on a server" =
-      !(nixos "srv-arm").programs.hyprland.enable && !((userFiles "srv-arm" "alice") ? ".config/hypr/hyprland.lua");
+      !(nixos "srv-arm").programs.hyprland.enable && !((userConfigFiles "srv-arm" "alice") ? "hypr/hyprland.lua");
     "another architecture evaluates from here" =
       (nixos "srv-arm").nixpkgs.hostPlatform.system == "aarch64-linux"
       && evaluates fleet.nixosConfigurations.srv-arm.config.system.build.toplevel;
@@ -558,7 +639,7 @@ in
       in
       alone.errors == [ ] && builtins.length alone.warnings == 1;
     "a user switched off in Hjem asks for nothing" =
-      failing disabledUser == [ ] && !disabledUser.programs.hyprland.enable;
+      failing disabledUser == [ ] && !disabledUser.programs.hyprland.enable && !(disabledUser.contract.requests ? "user carol");
     "a deployed user without an account is reported as such" =
       mentions "user 'erin' is deployed here but has no" (failing (rejectedNixos "no-account"));
     "disabling Hjem does not waive a deployed user's account" =
@@ -576,7 +657,7 @@ in
     "it belongs to the one user who asked" = (nixos "sec-1").age.secrets.demo-token.owner == "dave";
     "it has the requested mode" = (nixos "sec-1").age.secrets.demo-token.mode == "0400";
     "the user layer gets a path, not a value" =
-      (userFiles "sec-1" "dave").".config/demo/env".text == "TOKEN_FILE=/run/agenix/demo-token";
+      (userConfigFiles "sec-1" "dave")."demo/env".text == "TOKEN_FILE=/run/agenix/demo-token";
     "the contract holds" = failing (nixos "sec-1") == [ ];
     "hosts without requests declare no secret" = (nixos "srv-2").age.secrets == { };
     "without a backend the secret is refused" =
@@ -639,14 +720,14 @@ in
     "a home override on a NixOS host is rejected" =
       fails (fleetOf { ws-1 = { users = [ "alice" ]; homes.alice = "/srv/alice"; }; }).nixosConfigurations.ws-1.config.networking.hostName;
     "moduleArgs reach users inside NixOS" =
-      withArgs.nixosConfigurations.srv-1.config.hjem.users.frank.homeMod.files.".config/demo/greeting".text == "hello";
+      withArgs.nixosConfigurations.srv-1.config.hjem.users.frank.xdg.config.files."demo/greeting".text == "hello";
     "moduleArgs reach standalone users" =
-      lib.any (file: file.target == "/home/frank/.config/demo/greeting") withArgs.hjemConfigurations."frank@man-srv".manifest.files;
+      (fileAt "/home/frank/.config/demo/greeting" withArgs.hjemConfigurations."frank@man-srv".manifest.files).source.text == "hello";
     "moduleArgs may not shadow framework arguments" =
-      fails (lib.attrNames (buildFleet {
-        moduleArgs.facts = { };
+      lib.all (arg: fails (lib.attrNames (buildFleet {
+        moduleArgs.${arg} = { };
         deployments.srv-1 = { };
-      }).nixosConfigurations);
+      }).nixosConfigurations)) [ "facts" "name" "hjem-lib" ];
   };
 
   fleet-accounts = mkCheck "fleet-accounts" {
@@ -708,7 +789,7 @@ in
     "a standalone user on a manual host gets it" = followsPolicy (installedBy withPolicy).manual;
     "without a policy the same deployments get neither" =
       !(withoutPolicy.nixosConfigurations.srv-1.pkgs ? fleetMarker)
-      && lib.all (names: !(lib.elem "hello" names) && !(lib.elem "cowsay" names)) (lib.attrValues (installedBy withoutPolicy));
+      && lib.all (names: !(lib.elem "fleet-marker" names) && !(lib.elem "cowsay" names)) (lib.attrValues (installedBy withoutPolicy));
     "nothing leaks into the default fleet" =
       !(fleet.nixosConfigurations.srv-1.pkgs ? fleetMarker)
       && !fleet.nixosConfigurations.srv-1.pkgs.config.allowUnfree;

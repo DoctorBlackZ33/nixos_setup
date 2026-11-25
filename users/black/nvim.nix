@@ -8,14 +8,14 @@ let
 in
 {
   config = lib.mkIf (facts.kind == "workstation") {
-    nvf.enable = true;
+    homeMod.nvf.enable = true;
 
-    environment = {
+    environment.sessionVariables = {
       EDITOR = "nvim";
       VISUAL = "nvim";
     };
 
-    nvf.settings = {
+    homeMod.nvf.settings = {
       extraPackages = [ pkgs.statix ];
       # Keep the leader visible and predictable before lazy plugins load.
       globals = {
@@ -181,7 +181,7 @@ in
               # Option completion needs a NixOS evaluation of this very host.
               options = lib.optionalAttrs (facts.managed == "nixos") {
                 nixos.expr = "${host}.options";
-                hjem.expr = "(${host}.options.hjem.users.type.getSubOptions []).homeMod.type.getSubOptions []";
+                hjem.expr = "${host}.options.hjem.users.type.getSubOptions []";
               };
             };
           };

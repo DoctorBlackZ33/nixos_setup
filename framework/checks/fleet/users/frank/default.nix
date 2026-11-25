@@ -1,5 +1,5 @@
 # Uses an argument only the config flake can supply (`framework.moduleArgs`).
 { greeting, ... }:
 {
-  files.".config/demo/greeting".text = greeting;
+  xdg.config.files."demo/greeting".text = greeting;
 }

@@ -1,12 +1,12 @@
 { config, lib, pkgs, framework, ... }:
 let
   inherit (lib) mkOption types;
-  cfg = config.direnv;
+  cfg = config.homeMod.direnv;
   format = pkgs.formats.toml { };
   direnv = if cfg.package != null then lib.getExe cfg.package else "direnv";
 in
 {
-  options.direnv = {
+  options.homeMod.direnv = {
     enable = lib.mkEnableOption "direnv";
     package = lib.mkPackageOption pkgs "direnv" { nullable = true; };
 
@@ -32,17 +32,17 @@ in
   config = lib.mkIf cfg.enable {
     packages = lib.optional (cfg.package != null) cfg.package;
 
-    files = lib.mkMerge [
+    xdg.config.files = lib.mkMerge [
       (lib.mkIf (cfg.settings != { }) {
-        ".config/direnv/direnv.toml".source = format.generate "direnv.toml" cfg.settings;
+        "direnv/direnv.toml".source = format.generate "direnv.toml" cfg.settings;
       })
       (lib.mkIf cfg.nixDirenv.enable {
-        ".config/direnv/lib/nix-direnv.sh".source = "${pkgs.nix-direnv}/share/nix-direnv/direnvrc";
+        "direnv/lib/nix-direnv.sh".source = "${pkgs.nix-direnv}/share/nix-direnv/direnvrc";
       })
     ];
 
     # After the other integrations: the hook must wrap the final `cd`.
-    fish.sections.direnv = lib.mkIf (config.fish.enable && cfg.enableFishIntegration) {
+    homeMod.fish.sections.direnv = lib.mkIf (config.homeMod.fish.enable && cfg.enableFishIntegration) {
       order = framework.sections.order.after;
       text = ''
         if status is-interactive

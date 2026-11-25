@@ -10,7 +10,7 @@
       wl-clipboard
     ];
 
-    hyprland = {
+    homeMod.hyprland = {
       enable = true;
       fragments = [
         ./hypr/base.lua
@@ -23,7 +23,7 @@
       floatingToggleChord = lib.mkDefault "SUPER + V";
     };
 
-    quickshell = {
+    homeMod.quickshell = {
       enable = true;
       activeConfig = "black";
       files = {
@@ -33,7 +33,7 @@
       };
     };
 
-    fuzzel = {
+    homeMod.fuzzel = {
       enable = true;
       settings = {
         main = {
@@ -55,7 +55,7 @@
       };
     };
 
-    mako = {
+    homeMod.mako = {
       enable = true;
       settings.globalSection = {
         font = "Sans 11";

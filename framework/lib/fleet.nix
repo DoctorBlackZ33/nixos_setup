@@ -10,6 +10,7 @@
 { lib
 , framework
 , inputs
+, modules
 , root
 , deployments
 , secrets ? null
@@ -18,7 +19,6 @@
 , nixpkgsConfig ? { }
 }:
 let
-  inherit (framework.modules) discover;
   # Every delivery path starts at the root's nixpkgs input.
   inherit (inputs) nixpkgs;
 
@@ -33,10 +33,8 @@ let
   knownHosts = directoriesWith "facts.nix" hostsDirectory;
   knownUsers = directoriesWith "default.nix" usersDirectory;
 
-  commonSystemModules = lib.attrValues (discover ../system/common);
-  nixosSystemModules = lib.attrValues (discover ../system/nixos);
-
-  standalone = import ../adapters/standalone.nix { inherit lib framework; };
+  standalone = import ../standalone.nix { inherit lib framework inputs; };
+  reconcileHome = import ../adapters/standalone.nix { inherit lib framework; };
 
   # NixOS systems and standalone users see the same overlays and nixpkgs
   # config. NixOS takes both as options; standalone imports nixpkgs below.
@@ -60,9 +58,7 @@ let
 
   # Arguments the framework hands to modules itself; `moduleArgs` may not
   # shadow them.
-  reservedArgs = [ "framework" "pkgs" "facts" "inputs" "secretsDirectory" "osConfig" ];
-  shadowedArgs = lib.intersectLists reservedArgs (lib.attrNames moduleArgs);
-  systemArgs = moduleArgs // { inherit framework; };
+  shadowedArgs = framework.modules.shadowedArgs moduleArgs;
 
   mkTarget = name: entry:
     let
@@ -136,28 +132,22 @@ let
 
       # --- NixOS ----------------------------------------------------------
       nixos = nixpkgs.lib.nixosSystem {
-        specialArgs = systemArgs;
+        specialArgs = moduleArgs // { inherit facts framework inputs; };
         modules =
           [ ../adapters/nixos.nix ]
-          ++ commonSystemModules
-          ++ nixosSystemModules
+          ++ lib.attrValues modules.nixos
           ++ [
             systemPath
             packagePolicy
-            {
-              contract.facts = facts;
-              sysMod.accounts = lib.mapAttrs (_: framework.accounts.asHostDefinitions) accountData;
-            }
+            { sysMod.accounts = lib.mapAttrs (_: framework.accounts.asHostDefinitions) accountData; }
           ]
           # R1: which modules exist follows from the inventory and from flake
           # settings, never from this evaluation's config.
           ++ lib.optionals (entry.users != [ ]) [
             inputs.hjem.nixosModules.default
+            (import ../adapters/hjem-register.nix { modules = modules.hjem; inherit moduleArgs; })
             (import ../adapters/nixos-users.nix { deployedUsers = entry.users; })
-            {
-              hjem.specialArgs = { inherit moduleArgs; };
-              hjem.users = lib.genAttrs entry.users (user: { homeMod.imports = homeModules user; });
-            }
+            { hjem.users = lib.genAttrs entry.users (user: { imports = homeModules user; }); }
           ]
           ++ lib.optionals (secrets != null) [
             inputs.agenix.nixosModules.default
@@ -168,10 +158,12 @@ let
       };
 
       # --- manual: users are evaluated on their own -----------------------
-      homeConfigs = lib.genAttrs entry.users (user: framework.home.eval {
+      homeConfigs = lib.genAttrs entry.users (user: standalone {
         pkgs = pkgs.${facts.platform};
-        inherit facts moduleArgs;
-        modules = homeModules user;
+        inherit facts moduleArgs user;
+        modules = modules.hjem;
+        homeModules = homeModules user;
+        home = entry.homes.${user} or "/home/${user}";
       });
 
       # All users of the host reconcile together, so two of them disagreeing
@@ -179,11 +171,7 @@ let
       requests = lib.mapAttrs' (user: home: lib.nameValuePair "user ${user}" home.requires) homeConfigs;
 
       homes = lib.mapAttrs
-        (user: homeMod: standalone.mkConfiguration {
-          pkgs = pkgs.${facts.platform};
-          inherit facts provides requests user homeMod;
-          home = entry.homes.${user} or "/home/${user}";
-        })
+        (user: profile: reconcileHome { inherit facts provides requests user profile; })
         homeConfigs;
     in
     {

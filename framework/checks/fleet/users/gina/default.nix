@@ -2,7 +2,7 @@
 # with another mode.
 { ... }:
 {
-  requires.secrets.shared = {
+  homeMod.requires.secrets.shared = {
     required = false;
     mode = "0400";
   };

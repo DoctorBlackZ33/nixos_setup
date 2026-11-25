@@ -1,59 +1,27 @@
-# homeMod output interface: files, packages, environment, requires.
-# Adapters consume it; modules never touch NixOS or Hjem options (R3).
-{ lib, framework, secretsDirectory, ... }:
+{ config, lib, framework, secretsDirectory, ... }:
 let
   inherit (lib) mkOption types;
 
-  quoted = lib.concatMapStringsSep ", " (path: "\"${path}\"");
+  userFiles = lib.concatMap builtins.attrValues [
+    config.files
+    config.xdg.cache.files
+    config.xdg.config.files
+    config.xdg.data.files
+    config.xdg.state.files
+  ];
+
+  checkTarget = file:
+    let
+      # Hjem has already rejected an absolute suffix and prepended this root.
+      target = lib.removePrefix "${file.relativeTo}/" file.target;
+    in
+    {
+      assertion = target != "" && !(lib.elem ".." (lib.splitString "/" target));
+      message = "homeMod: target '${target}' must be a nonempty path inside '${file.relativeTo}', without `..`.";
+    };
 in
 {
-  options = {
-    files = mkOption {
-      type = types.attrsOf (types.submodule {
-        options = {
-          text = mkOption {
-            type = types.nullOr types.lines;
-            default = null;
-            description = "Generated file text.";
-          };
-          source = mkOption {
-            type = types.nullOr types.path;
-            default = null;
-            description = "Source file, directory or derivation output.";
-          };
-        };
-      });
-      default = { };
-      example = { ".config/git/config".text = "..."; };
-      description = "Files by path relative to the home directory.";
-      apply = files:
-        let
-          escaping = lib.filter
-            (path: path == "" || lib.hasPrefix "/" path || lib.elem ".." (lib.splitString "/" path))
-            (builtins.attrNames files);
-          ambiguous = builtins.attrNames
-            (lib.filterAttrs (_: file: (file.text == null) == (file.source == null)) files);
-        in
-        if escaping != [ ] then
-          throw "homeMod: files ${quoted escaping} must be paths inside the home directory (relative, without `..`)."
-        else if ambiguous != [ ] then
-          throw "homeMod: files ${quoted ambiguous} must define exactly one of `text` or `source`."
-        else
-          files;
-    };
-
-    packages = mkOption {
-      type = types.listOf types.package;
-      default = [ ];
-      description = "Packages for the user (R5: always Nix derivations).";
-    };
-
-    environment = mkOption {
-      type = types.attrsOf types.str;
-      default = { };
-      description = "Session environment variables.";
-    };
-
+  options.homeMod = {
     requires = mkOption {
       type = framework.contract.requiresType;
       description = "Capabilities this user configuration needs from the host (R4: capabilities, not packages).";
@@ -69,9 +37,13 @@ in
           "${secretsDirectory}/${name}";
       defaultText = lib.literalExpression ''name: "''${secretsDirectory}/''${name}"'';
       description = ''
-        Runtime path of a secret requested with `requires.secrets.<name>`
+        Runtime path of a secret requested with `homeMod.requires.secrets.<name>`
         (R8: a path, never the value).
       '';
     };
+  };
+
+  config = lib.mkIf config.enable {
+    assertions = map checkTarget (lib.filter (file: file.enable) userFiles);
   };
 }

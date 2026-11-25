@@ -1,10 +1,7 @@
 # NixOS adapter: glue only. Identity comes from the host facts; fulfilment
 # lives in provider modules under framework/system. Hosts with users
 # additionally get ./nixos-users.nix.
-{ config, lib, ... }:
-let
-  inherit (config.contract) facts;
-in
+{ config, lib, facts, ... }:
 {
   imports = [ ./contract.nix ];
 

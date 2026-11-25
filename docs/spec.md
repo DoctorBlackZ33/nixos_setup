@@ -64,13 +64,13 @@ One root flake imports the framework and configuration checks directly.
 ├── deployments.nix                 # the inventory (pure data)
 ├── docs/spec.md                    # this specification
 ├── overlays/<name>.nix             # nixpkgs overlays listed in framework.overlays; unstable.nix: pkgs.unstable
-├── users/<user>/default.nix        # userConf (homeMod class); may import sibling profile files
+├── users/<user>/default.nix        # userConf (Hjem class); may import sibling profile files
 ├── users/<user>/account.nix        # who the user is as a login, the default on every host (pure data)
 ├── hosts/<host>/facts.nix          # what the host is (pure data)
 ├── hosts/<host>/facter.json        # optional hardware report; fills gaps in facts.nix
 ├── hosts/<host>/default.nix        # hostConf for NixOS hosts
 ├── hosts/<host>/provides.nix       # manual hosts, optional: capabilities supplied by hand
-├── hosts/<host>/users/<user>.nix   # optional host-specific user override (homeMod class)
+├── hosts/<host>/users/<user>.nix   # optional host-specific user override (Hjem class)
 ├── secrets/<name>.age              # encrypted to the master keys only
 ├── secrets/rekeyed/<deployment>/   # agenix-rekey output, committed
 ├── secrets/identities/             # YubiKey identity stubs (no private key material)
@@ -85,18 +85,21 @@ One root flake imports the framework and configuration checks directly.
     ├── lib/typed.nix               # plain data -> typed value; unknown fields fail, naming the file
     ├── lib/check.nix               # mkCheck: a check made of named conditions
     ├── lib/fleet.nix               # inventory + tree -> outputs and checks
-    ├── lib/home.nix                # the one instantiation of the homeMod class
     ├── lib/sections.nix            # named, ordered text sections
     ├── lib/modules.nix             # directory -> module set
-    ├── home/<program>.nix          # homeMod modules, one file per program
+    ├── home/<program>.nix          # native Hjem modules, one file per program
     ├── system/common/<feature>.nix # base NixOS system modules
     ├── system/nixos/<feature>.nix  # NixOS-only system modules, including providers
     ├── system/optional/<name>.nix  # providers switched on by a flake setting (agenix)
-    ├── adapters/                   # contract wiring, nixos, nixos-users, hjem, standalone
+    ├── standalone.nix             # native Hjem user evaluation and manifest conversion
+    ├── adapters/                   # NixOS/Hjem registration, accounts and contract wiring
     └── checks/                     # unit checks and a synthetic fleet
 ```
 
-`home/`, `system/common/` and `system/nixos/` are discovered from their directories by one function; a file added there is part of the framework. `system/optional/` is not discovered: its modules are imported by the fleet builder when their flake setting is present.
+`home/`, `system/common/` and `system/nixos/` are discovered by one function
+and exported as `modules.hjem` and `modules.nixos`. `system/optional/` is not
+discovered: its modules are imported by the fleet builder when their flake
+setting is present.
 
 Why split Mod from Conf, and not home from system: reconcile needs both sides in one evaluation.
 
@@ -128,9 +131,9 @@ The root flake can pass extra values to hostConf and userConf with `framework.mo
 
 | Layer | Kind | Holds | Module class | Lives in |
 |---|---|---|---|---|
-| homeMod | general | Program modules: mechanism only | `homeMod` (own class) | framework |
+| homeMod | general | Program modules: mechanism only; options under `homeMod.<program>` | `hjem` | framework |
 | systemMod | general | Root config and capability providers | `nixos` | framework |
-| userConf | specific | One user's values: profiles, preferences, sources, looks; plus `account.nix` | `homeMod`, plus data | config |
+| userConf | specific | One user's values: profiles, preferences, sources, looks; plus `account.nix` | `hjem`, plus data | config |
 | hostConf | specific | One host's values, plus `facts.nix` | `nixos`, plus data | config |
 
 Promotion rule: anything specific to one user or one host stays in its Conf. Once a second user or host needs it, move it into a Mod that exposes options, and leave only the values in Conf.
@@ -155,16 +158,23 @@ Every host states exactly one `kind`: `workstation` or `server`. General modules
 
 ## 6. Evaluation model
 
-Each NixOS host is one lazy evaluation; homeMod is a submodule inside it. On manual hosts the user layer is evaluated on its own. Both use `lib/home.nix` and receive `pkgs`, `facts`, root `inputs`, `framework`, `secretsDirectory`, and `framework.moduleArgs`.
+Each NixOS host is one lazy evaluation, with native Hjem user submodules. On
+manual hosts the user layer is evaluated on its own. Both use `modules.hjem`
+and receive `pkgs`, `hjem-lib`, `name`, `facts`, root `inputs`, `framework`,
+`secretsDirectory`, and `framework.moduleArgs`. The fleet supplies resolved
+`facts` to NixOS and Hjem via special arguments.
 
-- **NixOS:** `hjem.users.<user>.homeMod` is a `types.submoduleWith { class = "homeMod"; … }`; the deployment adds `users/<user>` and `hosts/<host>/users/<user>.nix` as imports.
-- **Elsewhere:** `lib.evalModules` with the same class, arguments and module list.
+- **NixOS:** registration supplies `hjem.extraModules` and `hjem.specialArgs`.
+  The deployment adds `users/<user>` and the optional
+  `hosts/<host>/users/<user>.nix` to `hjem.users.<user>.imports`.
+- **Standalone:** the converter uses `lib.evalModules` with class `hjem`,
+  Hjem's common user module, and the same registry and user imports.
 
 Rules:
 
 - **R1. `imports` never depend on the `config` of the evaluation they belong to.** They may depend on data fixed before that evaluation starts: the inventory (users present or not), host facts, the module class, and flake-level settings (`framework.secrets`).
-- **R2. Data flows one way per kind.** Facts flow host → user. `requires` flows user → system. `provides` flows system → reconcile only.
-- **R3. homeMod never reads NixOS options or `provides`.** It may read `facts`, its own options and its arguments. The one thing it learns from the system is where secrets appear (`secretsDirectory`).
+- **R2. Data flows one way per kind.** Facts flow host → user. `homeMod.requires` flows user → system. `provides` flows system → reconcile only.
+- **R3. Portable Hjem modules do not read NixOS options or `provides`.** They may read `facts`, their own options and portable arguments. The one thing they learn from the system is where secrets appear (`secretsDirectory`).
 
 Module-system traps met in practice (details in the repository's `reference.md`):
 
@@ -175,10 +185,12 @@ Module-system traps met in practice (details in the repository's `reference.md`)
 
 ### 7.1 `requires`: what modules need from the host
 
-Emitted by homeMod modules, by userConf, and by system modules or hostConf for things the system itself needs (a workstation that wants audio whoever logs in). It lists **capabilities, not packages** (R4).
+Portable Hjem modules emit `homeMod.requires`. System modules and hostConf
+use `contract.requires` for things the system itself needs (a workstation
+that wants audio whoever logs in). Both list **capabilities, not packages** (R4).
 
 ```nix
-requires = {
+homeMod.requires = {
   services.<name>  = { };                    # system service, e.g. services.hyprland
   pam.<service>    = { };                    # e.g. pam.hyprlock
   portals.<name>   = { };                    # e.g. portals.gtk
@@ -258,22 +270,22 @@ reconcile : { host, requests, provides, facts }
 
 ## 8. Adapters
 
-All glue lives in adapters. A homeMod evaluation produces only this interface:
+User modules use native Hjem options for files, packages and session variables:
 
 ```nix
 {
-  files       = { "<path relative to $HOME>" = { text | source }; };   # no absolute paths, no `..`
-  packages    = [ drv ];
-  environment = { NAME = "value"; };
-  requires    = { … };
+  files."<path relative to $HOME>" = { text = "…"; }; # or source, no absolute paths or `..`
+  xdg.config.files."<path relative to $XDG_CONFIG_HOME>" = { source = ./config; };
+  packages = [ drv ];
+  environment.sessionVariables = { NAME = "value"; };
+  homeMod.requires = { … };
 }
 ```
 
 | Adapter | Selected by | Output | Notes |
 |---|---|---|---|
-| NixOS | `managed = "nixos"` | `nixosConfigurations.<name>` | Imports `system/common` + `system/nixos` + hostConf, the package policy, and each deployed user's account file as `sysMod.accounts.<user>` definitions (section 10.2). With users: imports Hjem, maps `files`/`packages`/`environment` onto it, adds one request source per user, and asserts each deployed user has an account |
-| Standalone | users on `managed = "manual"` hosts | `hjemConfigurations."<user>@<name>"` | Exactly the value `hjem standalone switch` consumes: `{ manifest = { version = 3; files = [ … ]; }; packages = [ … ]; }`, with packages from the host platform's package set under the package policy. `environment` is written to `~/.config/environment.d/` for systemd user sessions, and the fish module renders it for the shell |
-| wrapper | nothing yet | none | Not implemented |
+| NixOS | `managed = "nixos"` | `nixosConfigurations.<name>` | Imports `modules.nixos`, hostConf, the package policy, and each deployed user's account file as `sysMod.accounts.<user>` definitions (section 10.2). With users: imports Hjem and the native user modules, adds one request source per enabled user, and asserts every deployed user has an account |
+| Standalone | users on `managed = "manual"` hosts | `hjemConfigurations."<user>@<name>"` | `{ manifest = { version = 3; files = [ … ]; }; packages = [ … ]; }`. The converter uses the host platform's package set, filters disabled users and files, and rejects duplicate targets. Session variables become `environment.d/60-home.conf` for systemd user sessions and the fish module renders them for the shell |
 
 Activation tools are exported at the locked revisions:
 
@@ -284,12 +296,12 @@ nix run <flake>#agenix -- rekey -a          # with secrets enabled
 
 The same `hosts/<host>/users/<user>.nix` is imported on both user paths (R7); it is optional.
 
-## 9. Config generation inside homeMod
+## 9. Config generation inside Hjem modules
 
 No custom merge engine, and **no evaluation-time builds (R9)**.
 
 - **Structured formats (TOML, YAML, INI, git config):** a `settings` option typed with `(pkgs.formats.<format> { }).type`; the file is `source = format.generate "<name>" cfg.settings`. Never `builtins.readFile` a generated file: that is import-from-derivation and makes a foreign-architecture host impossible to evaluate. Defaults are values, never a static file concatenated with user settings. The format type validates structure, not the application's key names; where upstream offers a config check, add one.
-- **Module options are typed.** `fish.aliases` is `attrsOf str`; a misspelled *option* fails. A blanket `settings = attrsOf anything` on every program is not allowed. (Hyprland's `settings` is deliberately free-form: it is passed to `hl.config` as Lua.)
+- **Module options are typed.** `homeMod.fish.aliases` is `attrsOf str`; a misspelled *option* fails. A blanket `settings = attrsOf anything` on every program is not allowed. (Hyprland's `settings` is deliberately free-form: it is passed to `hl.config` as Lua.)
 - **Lua:** `lib.generators.toLua`, plus `lib.generators.mkLuaInline` for raw expressions.
 - **Text assembled by several modules (fish config, Hyprland Lua, QML):** *named sections*, `sections.<name> = { enable; order; text; }`, rendered in ascending `order`, ties broken by name. `order` uses the `lib.mkOrder` scale (500 before, 1000 default, 1500 after). A section can be replaced (`lib.mkForce`) or switched off (`enable = false`) by name from a host override. This replaces v2's "`types.lines` + `mkOrder`" for this case: `types.lines` cannot address one contribution, and it breaks ties by module order, which is not stable. Plain `types.lines` remains fine for text with one owner.
 - **Named dependencies** (rare): `lib.toposort`.
@@ -402,12 +414,12 @@ What this does not prove: that a system boots, that an activation succeeds on a 
 ## 13. Rules summary
 
 - R1. `imports` never depend on the config of their own evaluation; they may depend on the inventory, facts and flake settings.
-- R2. Facts flow host → user; `requires` flows user → system; `provides` flows system → reconcile.
-- R3. homeMod never reads NixOS options or `provides`.
+- R2. Facts flow host → user; `homeMod.requires` flows user → system; `provides` flows system → reconcile.
+- R3. Portable Hjem modules do not read NixOS options or `provides`.
 - R4. `requires` lists capabilities, never packages.
 - R5. Packages are Nix derivations on every host.
 - R6. Hard requirement → error (assertion or throw); optional → warning.
-- R7. Host-specific user overrides are homeMod files that both user paths import.
+- R7. Host-specific user overrides are Hjem modules that both user paths import.
 - R8. Secrets are runtime paths, never values in the store.
 - R9. No evaluation-time builds: never read a generated file back during evaluation.
 - R10. General modules carry no identifying value and no taste; defaults are neutral and overridable (section 5).

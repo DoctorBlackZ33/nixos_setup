@@ -1,6 +1,4 @@
-# Framework library. Root `inputs` are handed to user-layer modules so
-# programs can reach their upstream flakes without adapters knowing them.
-{ lib, inputs }:
+{ lib }:
 let
   capabilities = import ./capabilities.nix { inherit lib; };
   typed = import ./typed.nix { inherit lib; };
@@ -15,7 +13,6 @@ let
     accounts = import ./accounts.nix { inherit lib typed; };
     mkCheck = import ./check.nix { inherit lib; };
     facts = import ./facts.nix { inherit lib; framework = self; };
-    home = import ./home.nix { inherit lib inputs; framework = self; };
   };
 in
 self

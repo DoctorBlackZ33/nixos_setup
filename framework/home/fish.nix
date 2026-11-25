@@ -1,8 +1,9 @@
-{ config, lib, pkgs, framework, ... }:
+{ config, lib, pkgs, framework, hjem-lib, ... }:
 let
   inherit (lib) mkOption types;
   inherit (framework) sections;
-  cfg = config.fish;
+  cfg = config.homeMod.fish;
+  sessionVariables = config.environment.sessionVariables;
 
   fishQuote = value: "'${lib.replaceStrings [ "\\" "'" ] [ "\\\\" "\\'" ] value}'";
 
@@ -11,10 +12,10 @@ let
     ++ lib.optional (cfg.commandColor != null) "set -g fish_color_command ${fishQuote cfg.commandColor}";
 
   environmentText = lib.concatStringsSep "\n"
-    (lib.mapAttrsToList (name: value: "set -gx ${name} ${fishQuote value}") config.environment);
+    (lib.mapAttrsToList (name: value: "set -gx ${name} ${fishQuote (hjem-lib.toEnv value)}") sessionVariables);
 in
 {
-  options.fish = {
+  options.homeMod.fish = {
     enable = lib.mkEnableOption "fish";
     package = lib.mkPackageOption pkgs "fish" { nullable = true; };
 
@@ -41,20 +42,20 @@ in
   config = lib.mkIf cfg.enable {
     packages = lib.optional (cfg.package != null) cfg.package;
 
-    fish.sections = {
+    homeMod.fish.sections = {
       settings = lib.mkIf (interactive != [ ]) {
         order = sections.order.early;
         text = lib.concatStringsSep "\n" (
           [ "if status is-interactive" ] ++ map (line: "    ${line}") interactive ++ [ "end" ]
         );
       };
-      environment = lib.mkIf (config.environment != { }) {
+      environment = lib.mkIf (sessionVariables != { }) {
         order = sections.order.before;
         text = environmentText;
       };
     };
 
-    files.".config/fish/config.fish".text = sections.render {
+    xdg.config.files."fish/config.fish".text = sections.render {
       inherit (cfg) sections;
       comment = "#";
     };

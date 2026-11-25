@@ -3,7 +3,7 @@
 {
   packages = [ pkgs.btop ];
 
-  fish = {
+  homeMod.fish = {
     enable = true;
     commandColor = "brcyan";
     aliases = {
@@ -12,7 +12,7 @@
     };
   };
 
-  git = {
+  homeMod.git = {
     enable = true;
     settings = {
       user.name = "DoctorBlack Z 33";
@@ -21,7 +21,7 @@
     };
   };
 
-  yazi = {
+  homeMod.yazi = {
     enable = true;
     fishKey = "ctrl-x";
     settings.mgr = {
@@ -31,7 +31,7 @@
     };
   };
 
-  zoxide = {
+  homeMod.zoxide = {
     enable = true;
     # Replace `cd` itself.
     flags = [ "--cmd=cd" ];

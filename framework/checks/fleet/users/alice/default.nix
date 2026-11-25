@@ -3,22 +3,22 @@
 {
   config = lib.mkMerge [
     {
-      fish.enable = true;
-      fish.aliases.ll = "ls -lah";
-      git.enable = true;
-      git.settings.user.name = "Alice";
-      environment.EDITOR = "vi";
+      homeMod.fish.enable = true;
+      homeMod.fish.aliases.ll = "ls -lah";
+      homeMod.git.enable = true;
+      homeMod.git.settings.user.name = "Alice";
+      environment.sessionVariables.EDITOR = "vi";
     }
 
     (lib.mkIf (facts.kind == "workstation") {
-      hyprland.enable = true;
-      hyprland.settings.general.gaps_in = 5;
-      hyprland.fragments = [ ./session.lua ];
-      hyprland.startupCommands = [ "quickshell --config alice" ];
-      quickshell.enable = true;
-      quickshell.activeConfig = "alice";
-      fuzzel.enable = true;
-      mako.enable = true;
+      homeMod.hyprland.enable = true;
+      homeMod.hyprland.settings.general.gaps_in = 5;
+      homeMod.hyprland.fragments = [ ./session.lua ];
+      homeMod.hyprland.startupCommands = [ "quickshell --config alice" ];
+      homeMod.quickshell.enable = true;
+      homeMod.quickshell.activeConfig = "alice";
+      homeMod.fuzzel.enable = true;
+      homeMod.mako.enable = true;
     })
   ];
 }
