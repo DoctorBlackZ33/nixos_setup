@@ -148,6 +148,11 @@ Structured config uses `settings` typed with `pkgs.formats` and
 several modules uses named `sections`. No user-, host- or checkout-specific
 value belongs in it, not even as a default.
 
+Firefox policies are installed by the nixpkgs Firefox package wrapper on
+both NixOS and standalone homes. `firefox.enable = true` requires a
+wrapper-capable `firefox.package`: `null` cannot apply policies to a
+distro-installed binary. Inspect the effective policies at `about:policies`.
+
 **Take a package from unstable.** Every host is built from the one nixpkgs in
 `flake.nix`, the `nixos-26.05` branch. A single newer package comes from the
 `nixpkgs-unstable` input as `pkgs.unstable.<name>`:
