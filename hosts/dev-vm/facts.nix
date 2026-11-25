@@ -4,6 +4,7 @@
   managed = "nixos";
   kind = "workstation";
   location = "home";
+  gpu.vendor = "virtual";
 
   displays = [
     {
