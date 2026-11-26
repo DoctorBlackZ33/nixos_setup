@@ -15,14 +15,16 @@ let
   };
 
   portalPackages = {
-    hyprland = pkgs.xdg-desktop-portal-hyprland;
+    hyprland = config.programs.hyprland.portalPackage;
     gtk = pkgs.xdg-desktop-portal-gtk;
     gnome = pkgs.xdg-desktop-portal-gnome;
   };
   wantedPortals = lib.filter (wants "portals") (lib.attrNames portalPackages);
+  installed = name: lib.elem portalPackages.${name} config.xdg.portal.extraPortals;
+  installedWantedPortals = lib.filter installed wantedPortals;
 
   # Only a backend that is installed may be the default.
-  fallback = if lib.elem "gtk" wantedPortals then [ "gtk" ] else lib.take 1 wantedPortals;
+  fallback = if lib.elem "gtk" installedWantedPortals then [ "gtk" ] else lib.take 1 installedWantedPortals;
 in
 {
   options.sysMod.desktop.enable = lib.mkOption {
@@ -40,7 +42,7 @@ in
 
     (checkWants facts.name "portals" wanted.portals (name:
       if !(portalPackages ? ${name}) then "that portal backend is unsupported"
-      else if !config.xdg.portal.enable || !(lib.elem portalPackages.${name} config.xdg.portal.extraPortals)
+      else if !config.xdg.portal.enable || !installed name
       then "the portal backend is not enabled"
       else null))
 
@@ -64,13 +66,16 @@ in
     })
 
     (lib.mkIf (wantedPortals != [ ]) {
+      xdg.portal.extraPortals = map (name: portalPackages.${name}) wantedPortals;
+    })
+
+    (lib.mkIf (installedWantedPortals != [ ]) {
       xdg.portal = {
         enable = true;
-        extraPortals = map (name: portalPackages.${name}) wantedPortals;
         config = lib.mkMerge [
           { common.default = fallback; }
           # The gtk portal cannot capture the screen on Hyprland.
-          (lib.mkIf (lib.elem "hyprland" wantedPortals) {
+          (lib.mkIf (lib.elem "hyprland" installedWantedPortals) {
             hyprland = {
               default = fallback;
               "org.freedesktop.impl.portal.ScreenCast" = [ "hyprland" ];

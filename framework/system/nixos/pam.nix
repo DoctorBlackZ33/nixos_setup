@@ -11,6 +11,6 @@ in
       security.pam.services = lib.mkIf (wanted.pam != { }) (lib.mapAttrs (_: _: { }) wanted.pam);
     }
     (checkWants facts.name "pam" wanted.pam (name:
-      if config.security.pam.services ? ${name} then null else "the PAM service is not configured"))
+      if config.security.pam.services.${name}.enable or false then null else "the PAM service is not enabled"))
   ];
 }

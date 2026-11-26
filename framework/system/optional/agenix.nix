@@ -16,8 +16,10 @@ let
 
   owner = want: lib.removePrefix "user " (builtins.head want.sources);
 
-  ciphertextChecks = checkWants facts.name "secrets" wanted.secrets (name:
-    if available ? ${name} then null else "the ciphertext '${name}.age' is missing");
+  secretChecks = checkWants facts.name "secrets" wanted.secrets (name:
+    if !(available ? ${name}) then "the ciphertext '${name}.age' is missing"
+    else if !(config.age.secrets ? ${name}) then "the secret is not declared in agenix"
+    else null);
 in
 {
   options.sysMod.secrets = {
@@ -53,9 +55,9 @@ in
       })
       available;
 
-    inherit (ciphertextChecks) warnings;
+    inherit (secretChecks) warnings;
     assertions = lib.mkMerge [
-      ciphertextChecks.assertions
+      secretChecks.assertions
       (lib.mkIf (wanted.secrets != { }) (
         # A second reader is invalid even when the ciphertext is missing.
         lib.mapAttrsToList
@@ -77,7 +79,7 @@ in
               age.secrets.${name}.path must stay at its default; user modules are handed that path.
             '';
           })
-          available
+          (lib.filterAttrs (name: _: config.age.secrets ? ${name}) available)
       ))
     ];
   };

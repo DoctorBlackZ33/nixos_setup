@@ -249,7 +249,19 @@ let
   disabledProviders = extend ws-1 {
     programs.hyprland.enable = lib.mkForce false;
     services.pipewire.enable = lib.mkForce false;
+    security.pam.services.hyprlock.enable = false;
     xdg.portal.extraPortals = lib.mkForce [ ];
+  };
+  noOptionalPortal = extend ws-1 {
+    hjem.users.alice.homeMod = {
+      hyprland.enable = lib.mkForce false;
+      wants.portals.gtk.required = false;
+    };
+    xdg.portal.extraPortals = lib.mkForce [ ];
+  };
+  optionalPortalFallback = extend ws-1 {
+    hjem.users.alice.homeMod.wants.portals.gtk.required = false;
+    xdg.portal.extraPortals = lib.mkForce [ ws-1.config.programs.hyprland.portalPackage ];
   };
 
   # frank's configuration needs an argument only `moduleArgs` supplies.
@@ -669,10 +681,19 @@ in
       && wantedDiagnostic "ws-1" "portal" "kwallet" [ "alice" ] unsupported.warnings
       && !wantedDiagnostic "ws-1" "service" "pulseaudio" [ "alice" ] (failing unsupported)
       && !wantedDiagnostic "ws-1" "portal" "kwallet" [ "alice" ] (failing unsupported);
-    "a known name checks the final compositor, PipeWire or portal state" =
+    "known wants check the final compositor, PipeWire, portal and PAM state" =
       wantedDiagnostic "ws-1" "service" "hyprland" [ "alice" ] (failing disabledProviders)
       && wantedDiagnostic "ws-1" "service" "pipewire" [ "alice" ] (failing disabledProviders)
-      && wantedDiagnostic "ws-1" "portal" "hyprland" [ "alice" ] (failing disabledProviders);
+      && wantedDiagnostic "ws-1" "portal" "hyprland" [ "alice" ] (failing disabledProviders)
+      && wantedDiagnostic "ws-1" "PAM service" "hyprlock" [ "alice" ] (failing disabledProviders)
+      && !(disabledProviders.environment.etc ? "pam.d/hyprlock");
+    "an unavailable optional portal only warns and is never the fallback" =
+      !noOptionalPortal.xdg.portal.enable
+      && evaluates noOptionalPortal.system.build.toplevel
+      && wantedDiagnostic "ws-1" "portal" "gtk" [ "alice" ] noOptionalPortal.warnings
+      && optionalPortalFallback.xdg.portal.config.common.default == "hyprland"
+      && failing optionalPortalFallback == [ ]
+      && wantedDiagnostic "ws-1" "portal" "gtk" [ "alice" ] optionalPortalFallback.warnings;
     "disabled Hjem users do not cause failures or start graphics" =
       failing disabledUser == [ ] && !disabledUser.programs.hyprland.enable;
     "a deployed user without an account is reported as such" =
@@ -715,6 +736,15 @@ in
         in wantedDiagnostic "sec-1" "secret" "demo-token" [ "dana" ] cfg.warnings
           && failing cfg == [ ])
         [ null withoutCiphertext ];
+    "a removed agenix declaration follows the want severity despite available ciphertext" =
+      let
+        required = extend fleet.nixosConfigurations.sec-1 { age.secrets = lib.mkForce { }; };
+        optional = extend (withSecrets secrets { sec-1.users = [ "dana" ]; }).nixosConfigurations.sec-1 {
+          age.secrets = lib.mkForce { };
+        };
+      in wantedDiagnostic "sec-1" "secret" "demo-token" [ "dave" ] (failing required)
+        && failing optional == [ ]
+        && wantedDiagnostic "sec-1" "secret" "demo-token" [ "dana" ] optional.warnings;
     "the runtime secret path may not be overridden" =
       let cfg = extend fleet.nixosConfigurations.sec-1 {
         age.secrets.demo-token.path = "/run/not-the-registered-path";
