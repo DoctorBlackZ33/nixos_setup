@@ -3,8 +3,6 @@
 # additionally get ./nixos-users.nix.
 { config, lib, facts, ... }:
 {
-  imports = [ ./contract.nix ];
-
   config = {
     networking.hostName = lib.mkDefault facts.hostName;
     nixpkgs.hostPlatform = lib.mkDefault facts.platform;

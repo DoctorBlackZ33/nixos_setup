@@ -1,23 +1,19 @@
 # Provider for `services.pipewire`.
-{ config, lib, ... }:
+{ config, lib, framework, facts, ... }:
 let
-  inherit (config.contract) facts wanted;
+  inherit (config.sysMod) wanted;
+  inherit (framework.capabilities) checkWants;
   cfg = config.sysMod.audio;
 in
 {
-  options.sysMod.audio.enable = lib.mkOption {
-    type = lib.types.bool;
-    default = facts.kind == "workstation";
-    defaultText = lib.literalExpression "true on workstations";
-    description = "Whether this host offers audio when it is requested.";
-  };
+  options.sysMod.audio.enable = lib.mkEnableOption "PipeWire audio even without a user want";
 
   config = lib.mkMerge [
-    {
-      contract.provides.services.pipewire = config.services.pipewire.enable;
-    }
+    (checkWants facts.name "services"
+      (lib.filterAttrs (name: _: name == "pipewire") wanted.services)
+      (_: if config.services.pipewire.enable then null else "PipeWire is not enabled"))
 
-    (lib.mkIf (cfg.enable && wanted.services ? pipewire) {
+    (lib.mkIf (cfg.enable || wanted.services ? pipewire) {
       # Without rtkit the audio threads lose realtime scheduling under load.
       security.rtkit.enable = true;
 

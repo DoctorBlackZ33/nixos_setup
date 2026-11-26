@@ -1,11 +1,11 @@
-{ config, lib, ... }:
+{ config, lib, facts, ... }:
 let
   cfg = config.sysMod.networking;
 in
 {
   options.sysMod.networking.backend = lib.mkOption {
     type = lib.types.enum [ "networkmanager" "networkd" ];
-    default = if config.contract.facts.kind == "workstation" then "networkmanager" else "networkd";
+    default = if facts.kind == "workstation" then "networkmanager" else "networkd";
     defaultText = lib.literalExpression ''"networkmanager" on workstations, "networkd" on servers'';
     description = "Which service configures the network.";
   };

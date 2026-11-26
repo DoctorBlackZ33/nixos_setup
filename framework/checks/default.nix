@@ -1,24 +1,27 @@
-# Framework checks. Every condition is decided during evaluation and the
-# derivations are empty markers, so `nix flake check --no-build` is the whole
-# test run and a failure names the condition that broke.
+# Most checks decide their named conditions during evaluation. Manifest
+# parity and fixture secret decryption also check realized store outputs.
 { pkgs, system, inputs }:
 let
   inherit (pkgs) lib;
 
   framework = import ../lib { inherit lib; };
-  inherit (framework) contract reconcile sections;
+  inherit (framework) sections;
 
   mkCheck = framework.mkCheck pkgs;
 
   fails = value: !(builtins.tryEval (builtins.deepSeq value value)).success;
   evaluates = derivation: builtins.isString derivation.drvPath;
-  mentions = needle: lib.any (lib.hasInfix needle);
+  diagnoses = needles: lib.any (message: lib.all (needle: lib.hasInfix needle message) needles);
+  wantedDiagnostic = host: kind: name: sources:
+    diagnoses ([ "host '${host}'" "${kind} '${name}'" ] ++ map (user: "user ${user}") sources);
+  wantedKinds = lib.attrNames framework.capabilities.kinds ++ [ "facts" ];
+  emptyKinds = lib.genAttrs wantedKinds (_: { });
 
   # --- fixtures -----------------------------------------------------------
   hostFacts = {
     hostName = "fixture";
     platform = system;
-    managed = "nixos";
+    managed = "standalone";
     kind = "workstation";
     gpu.vendor = "amd";
   };
@@ -26,72 +29,6 @@ let
   facts = framework.facts.resolve {
     name = "fixture";
     facts = hostFacts;
-  };
-
-  provides = contract.evalProvides {
-    pam.hyprlock = true;
-    portals.hyprland = true;
-    portals.gtk = true;
-    services.hyprland = true;
-    services.pipewire = true;
-  };
-
-  requires = contract.evalRequires;
-
-  run = requests: reconcile.reconcile {
-    host = "fixture";
-    inherit requests provides facts;
-  };
-
-  # --- reconcile ----------------------------------------------------------
-  clean = run {
-    "user alice" = requires {
-      pam.hyprlock = { };
-      portals.hyprland = { };
-      services.pipewire = { };
-      facts."gpu.vendor" = { };
-    };
-  };
-
-  misses = run {
-    "user alice" = requires {
-      services.hyprland = { };
-      services.cups = { };
-      portals.kde = { };
-      secrets."wireguard/key" = { };
-      facts."gpu.vulkan" = { };
-      facts."displays" = { };
-    };
-  };
-
-  optional = run {
-    system = requires {
-      services.cups.required = false;
-      facts."location".required = false;
-    };
-  };
-
-  shared = {
-    "user alice" = requires {
-      services.cups.required = false;
-      secrets.token.mode = "0400";
-    };
-    "user bob" = requires {
-      services.cups = { };
-      secrets.token.mode = "0440";
-    };
-  };
-  sharedWanted = reconcile.merge shared;
-  sharedResult = run shared;
-
-  noVulkan = reconcile.reconcile {
-    host = "fixture";
-    inherit provides;
-    facts = framework.facts.resolve {
-      name = "fixture";
-      facts = hostFacts // { gpu.vulkan = false; };
-    };
-    requests.system = requires { facts."gpu.vulkan" = { }; };
   };
 
   # --- facts --------------------------------------------------------------
@@ -126,7 +63,7 @@ let
     name = "layered";
     facts = {
       hostName = "layered";
-      managed = "manual";
+      managed = "standalone";
       kind = "server";
       gpu.vendor = "amd";
     };
@@ -148,6 +85,7 @@ let
     inherit moduleArgs;
   };
   evalHome = evalHomeWith { };
+  wantsOf = wants: (evalHome [{ homeMod = { inherit wants; }; }]).wants;
 
   filesOf = profile: profile.configuration.manifest.files;
   fileAt = target: files: lib.findFirst (file: file.target == target) null files;
@@ -234,7 +172,7 @@ let
     assertions = [{ assertion = false; message = "an inactive profile must not be checked"; }];
     files."ignored".text = "ignored";
     packages = [ pkgs.hello ];
-    homeMod.requires.services.hyprland = { };
+    homeMod.wants.services.hyprland = { };
   }];
 
   # --- synthetic fleet ----------------------------------------------------
@@ -264,10 +202,13 @@ let
   };
 
   fleet = fleetOf inventory.valid;
+  specialized = lib.mapAttrs (host: deployment:
+    (fleetOf { ${host} = deployment; }).nixosConfigurations.${host}) inventory.specialized;
   rejected = name: fleetOf { ${name} = inventory.invalid.${name}; };
   rejectedNixos = name: (rejected name).nixosConfigurations.${name}.config;
-  rejectedUser = name: user: (rejected name).verdicts."${user}@${name}";
-  disabledUser = (fleetOf { inherit (inventory.edge) disabled-user; }).nixosConfigurations.disabled-user.config;
+  edge = name: fleetOf { ${name} = inventory.edge.${name}; };
+  disabledUser = (edge "disabled-user").nixosConfigurations.disabled-user.config;
+  disabledStandalone = edge "disabled-standalone";
   withSecrets = backend: deployments: buildFleet {
     secrets = backend;
     inherit deployments;
@@ -275,10 +216,40 @@ let
   secretHost = backend: (withSecrets backend { sec-1 = inventory.valid.sec-1; }).nixosConfigurations.sec-1.config;
   withoutCiphertext = secrets // { directory = ./fleet/users; };
 
-  # Two requesters, one of them with nothing to complain about.
-  uneven = run {
-    "user alice" = requires { services.cups = { }; };
-    "user bob" = requires { };
+  extend = configuration: module: (configuration.extendModules { modules = [ module ]; }).config;
+  ws-1 = fleet.nixosConfigurations.ws-1;
+  srv-2 = specialized.srv-2;
+  tokenConflict = extend (rejected "shared-secret").nixosConfigurations.shared-secret {
+    hjem.users.dana.homeMod.wants.secrets.demo-token.mode = lib.mkForce "0440";
+  };
+  optionalSecretHost = backend:
+    (withSecrets backend { sec-1.users = [ "dana" ]; }).nixosConfigurations.sec-1.config;
+  missingFacts = extend srv-2 {
+    hjem.users.bob.homeMod.wants.facts = {
+      "gpu.vulkan" = { }; # false
+      "extra.emptyString" = { };
+      displays = { }; # []
+      "extra.absent" = { };
+      virtualisation.required = false; # null
+      extra.required = false; # nonempty with an empty-valued member; available
+      location = { }; # a nonempty string is available
+    };
+  };
+  emptyFactSet = extend ws-1 {
+    hjem.users.alice.homeMod.wants.facts.extra = { };
+  };
+  unsupported = extend ws-1 {
+    hjem.users.alice.homeMod.wants = {
+      services.cups = { };
+      services.pulseaudio.required = false;
+      portals.kde = { };
+      portals.kwallet.required = false;
+    };
+  };
+  disabledProviders = extend ws-1 {
+    programs.hyprland.enable = lib.mkForce false;
+    services.pipewire.enable = lib.mkForce false;
+    xdg.portal.extraPortals = lib.mkForce [ ];
   };
 
   # frank's configuration needs an argument only `moduleArgs` supplies.
@@ -286,26 +257,61 @@ let
     moduleArgs.greeting = "hello";
     deployments = {
       srv-1.users = [ "frank" ];
-      man-srv.users = [ "frank" ];
+      sa-ws.users = [ "frank" ];
     };
   };
 
-  nixos = name: fleet.nixosConfigurations.${name}.config;
+  nixosSystems = fleet.nixosConfigurations // specialized;
+  nixos = name: nixosSystems.${name}.config;
   home = name: fleet.hjemConfigurations.${name};
-  targetsOf = name: map (file: file.target) (home name).manifest.files;
+  aliceStandalone = home "alice@sa-ws";
+  relocatedHome = (fleetOf {
+    sa-ws = { users = [ "bob" ]; homes.bob = "/srv/home/bob"; };
+  }).hjemConfigurations."bob@sa-ws";
   hjemUser = host: user: (nixos host).hjem.users.${user};
   userConfigFiles = host: user: (hjemUser host user).xdg.config.files;
   systemPackages = name: map lib.getName (nixos name).environment.systemPackages;
   failing = config: map (assertion: assertion.message) (lib.filter (assertion: !assertion.assertion) config.assertions);
 
+  pipewireActive = cfg: with cfg.services.pipewire;
+    enable && alsa.enable && pulse.enable && wireplumber.enable && cfg.security.rtkit.enable;
+  workstationPortals =
+    let
+      inherit (ws-1.config.xdg.portal) enable extraPortals;
+      inherit (ws-1.pkgs) xdg-desktop-portal-hyprland xdg-desktop-portal-gtk;
+    in
+    enable && lib.all (portal: lib.elem (toString portal) (map toString extraPortals)) [
+      xdg-desktop-portal-hyprland
+      xdg-desktop-portal-gtk
+    ];
+  providerChecks = {
+    services =
+      ws-1.config.programs.hyprland.enable
+      && ws-1.config.hardware.graphics.enable
+      && !ws-1.config.sysMod.audio.enable
+      && pipewireActive ws-1.config
+      && pipewireActive (nixos "ws-3");
+    portals = workstationPortals;
+    pam =
+      ws-1.config.security.pam.services.hyprlock.name == "hyprlock"
+      && ws-1.config.environment.etc."pam.d/hyprlock".source != null;
+    secrets =
+      let secret = (nixos "sec-1").age.secrets.demo-token;
+      in secret.owner == "dave" && secret.mode == "0400" && secret.path == "/run/agenix/demo-token";
+  };
+
   serverWithDesktopUser = (rejected "nixos-server").nixosConfigurations.nixos-server;
-  escapedNixos = fleet.nixosConfigurations.srv-2.extendModules {
-    modules = [{ hjem.users.bob.files."../outside".text = "x"; }];
+  escapedNixos = extend srv-2 { hjem.users.bob.files."../outside".text = "x"; };
+  escapedXdgNixos = extend srv-2 {
+    hjem.users.bob.xdg.config = {
+      directory = "/home/bob/../escape";
+      files.probe.text = "x";
+    };
   };
 
   # --- accounts -----------------------------------------------------------
-  nixosHosts = lib.attrNames fleet.nixosConfigurations;
-  deployedOn = host: inventory.valid.${host}.users or [ ];
+  nixosHosts = lib.attrNames nixosSystems;
+  deployedOn = host: ((inventory.valid // inventory.specialized).${host}).users or [ ];
   fixtureUsers = lib.attrNames (builtins.readDir ./fleet/users);
   accountFile = user: import (./fleet/users + "/${user}/account.nix");
 
@@ -333,7 +339,7 @@ let
   # with and without a policy, one per delivery path.
   ivanEverywhere = {
     srv-1.users = [ "ivan" ];
-    man-srv.users = [ "ivan" ];
+    sa-ws.users = [ "ivan" ];
   };
   withPolicy = buildFleet {
     overlays = [ (final: _: { fleetMarker = final.writeShellScriptBin "fleet-marker" "echo fleet-marker"; }) ];
@@ -344,7 +350,7 @@ let
 
   installedBy = fleet: {
     nixos = map lib.getName fleet.nixosConfigurations.srv-1.config.users.users.ivan.packages;
-    manual = map lib.getName fleet.hjemConfigurations."ivan@man-srv".packages;
+    standalone = map lib.getName fleet.hjemConfigurations."ivan@sa-ws".packages;
   };
   followsPolicy = names: lib.elem "fleet-marker" names && lib.elem "cowsay" names;
 in
@@ -364,53 +370,57 @@ in
       lib.attrNames (configFlake { deployments.srv-1 = { }; } [
         { systems = lib.mkForce [ "x86_64-linux" "aarch64-linux" ]; }
       ]).nixosConfigurations == [ "srv-1" ];
-    "a manual host without users keeps its platform" =
-      lib.attrNames (configFlake { deployments.man-arm = { }; } [ ]).checks == [ "aarch64-linux" ];
+    "a standalone host without users keeps its platform" =
+      lib.attrNames (configFlake { deployments.sa-ws = { }; } [ ]).checks == [ "x86_64-linux" ];
   };
 
-  reconcile-clean = mkCheck "reconcile-clean" {
-    "satisfied requests produce no errors" = clean.errors == [ ];
-    "satisfied requests produce no warnings" = clean.warnings == [ ];
+  wants-merge = let
+    shared = rejectedNixos "shared-secret";
+    requiredFacts = [ "gpu.vulkan" "extra.emptyString" "displays" "extra.absent" ];
+  in mkCheck "wants-merge" {
+    "equal secret modes merge, keeping both users and the required flag" =
+      shared.sysMod.wanted.secrets.demo-token == {
+        sources = [ "user dana" "user dave" ];
+        parameters = { required = true; mode = "0400"; };
+      };
+    "different typed modes conflict during the NixOS merge" =
+      tokenConflict.hjem.users.dana.homeMod.wants.secrets.demo-token.mode == "0440"
+      && tokenConflict.hjem.users.dave.homeMod.wants.secrets.demo-token.mode == "0400"
+      && fails tokenConflict.sysMod.wanted.secrets.demo-token;
+    "the system also refuses the conflicting deployment" = fails tokenConflict.system.build.toplevel.drvPath;
+    "all kinds exist when no users are deployed" = (nixos "srv-1").sysMod.wanted == emptyKinds;
+    "disabled Hjem users contribute nothing" = disabledUser.sysMod.wanted == emptyKinds;
+    "a fact that exists is merged with its source without a provider" =
+      ws-1.config.sysMod.wanted.facts."gpu.vendor" == {
+        sources = [ "user alice" ];
+        parameters.required = true;
+      }
+      && !wantedDiagnostic "ws-1" "fact" "gpu.vendor" [ "alice" ] (failing ws-1.config);
+    "false, empty strings, empty lists and unknown paths fail required facts" =
+      lib.all (name: wantedDiagnostic "srv-2" "fact" name [ "bob" ] (failing missingFacts)) requiredFacts;
+    "empty attribute sets also fail required facts" =
+      wantedDiagnostic "ws-1" "fact" "extra" [ "alice" ] (failing emptyFactSet);
+    "a null optional fact warns without becoming an assertion" =
+      wantedDiagnostic "srv-2" "fact" "virtualisation" [ "bob" ] missingFacts.warnings
+      && !wantedDiagnostic "srv-2" "fact" "virtualisation" [ "bob" ] (failing missingFacts);
+    "a known nonempty string and set count as available" =
+      !wantedDiagnostic "srv-2" "fact" "location" [ "bob" ] (failing missingFacts)
+      && !wantedDiagnostic "srv-2" "fact" "extra" [ "bob" ] missingFacts.warnings;
   };
 
-  reconcile-required = mkCheck "reconcile-required" {
-    "each miss is one error" = builtins.length misses.errors == 5;
-    "a provided capability is not reported" = !(mentions "service 'hyprland'" misses.errors);
-    "missing service" = mentions "service 'cups'" misses.errors;
-    "missing portal" = mentions "portal 'kde'" misses.errors;
-    "missing secret" = mentions "secret 'wireguard/key'" misses.errors;
-    "unknown fact" = mentions "fact 'gpu.vulkan'" misses.errors;
-    "empty fact" = mentions "fact 'displays'" misses.errors;
-    "errors name the requester" = lib.all (lib.hasInfix "user alice") misses.errors;
-    "errors name the host" = lib.all (lib.hasInfix "host 'fixture'") misses.errors;
-    "a false fact counts as missing" = mentions "fact 'gpu.vulkan'" noVulkan.errors;
-  };
-
-  reconcile-optional = mkCheck "reconcile-optional" {
-    "optional misses are not errors" = optional.errors == [ ];
-    "optional misses warn" = builtins.length optional.warnings == 2;
-    "warnings name the requester" = lib.all (lib.hasInfix "system") optional.warnings;
-  };
-
-  reconcile-shared = mkCheck "reconcile-shared" {
-    "one requester needing it makes it required" = sharedWanted.services.cups.required;
-    "every requester is kept" = sharedWanted.services.cups.sources == [ "user alice" "user bob" ];
-    "the error lists every requester" = mentions "user alice, user bob" sharedResult.errors;
-    "conflicting parameters are an error" = mentions "conflicting mode" sharedResult.errors;
-    "a requester sees the conflicts it is part of" =
-      mentions "conflicting mode" (sharedResult.forSources [ "user alice" ]).errors;
-    "a requester sees its own misses" = (uneven.forSources [ "user alice" ]).errors != [ ];
-    "and not what only others asked for" = (uneven.forSources [ "user bob" ]).errors == [ ];
-  };
+  every-kind-has-provider = mkCheck "every-kind-has-provider" ({
+    "coverage matches the declared capability kinds" =
+      lib.attrNames providerChecks == lib.attrNames framework.capabilities.kinds;
+  } // lib.mapAttrs' (kind: active: lib.nameValuePair "${kind}: wanted system options are active" active) providerChecks);
 
   contract-types = mkCheck "contract-types" {
-    "requests default to required" = (requires { pam.hyprlock = { }; }).pam.hyprlock.required;
-    "requests can be optional" = !(requires { portals.gtk.required = false; }).portals.gtk.required;
-    "secrets default to owner-only" = (requires { secrets.token = { }; }).secrets.token.mode == "0400";
-    "an unset requires has every kind" = requires { } == requires { services = { }; };
-    "a bad secret mode is rejected" = fails (requires { secrets.token.mode = "rw"; });
-    "an unknown capability kind is rejected" = fails (requires { service.cups = { }; });
-    "an unknown provides kind is rejected" = fails (contract.evalProvides { service.cups = true; });
+    "wants default to required" = (wantsOf { pam.hyprlock = { }; }).pam.hyprlock.required;
+    "wants can be optional" = !(wantsOf { portals.gtk.required = false; }).portals.gtk.required;
+    "secrets default to owner-only" = (wantsOf { secrets.token = { }; }).secrets.token.mode == "0400";
+    "an enabled user without wants has every kind" = wantsOf { } == emptyKinds;
+    "a bad secret mode is rejected" = fails (wantsOf { secrets.token.mode = "rw"; });
+    "an unknown capability kind is rejected" = fails (wantsOf { service.cups = { }; });
+    "an unknown typed parameter is rejected" = fails (wantsOf { services.pipewire.extra = true; });
   };
 
   facts = mkCheck "facts" {
@@ -423,6 +433,10 @@ in
     "a host without a kind is rejected" = fails (framework.facts.resolve {
       name = "bad";
       facts = removeAttrs hostFacts [ "kind" ];
+    });
+    "an unsupported management mode is rejected" = fails (framework.facts.resolve {
+      name = "bad";
+      facts = hostFacts // { managed = "unsupported"; };
     });
     "report: platform" = detected.platform == "aarch64-linux";
     "report: hypervisor" = detected.virtualisation == "kvm";
@@ -480,9 +494,9 @@ in
     "startup commands are emitted" = lib.hasInfix "quickshell --config check" hyprlandLua;
     "a section can be replaced by name" =
       lib.hasPrefix "-- SECTION: policy\n-- replaced" (configFile overridden "hypr/hyprland.lua").source.text;
-    "it needs the compositor" = hyprland.requires.services ? hyprland;
-    "it needs its portals" = hyprland.requires.portals ? hyprland && hyprland.requires.portals ? gtk;
-    "it needs a GPU" = hyprland.requires.facts ? "gpu.vendor";
+    "it wants the compositor" = hyprland.wants.services ? hyprland;
+    "it wants its portals" = hyprland.wants.portals ? hyprland && hyprland.wants.portals ? gtk;
+    "it wants a GPU" = hyprland.wants.facts ? "gpu.vendor";
     "it installs no compositor package" = hyprland.configuration.packages == [ ];
   };
 
@@ -498,10 +512,16 @@ in
     "files are relative to the XDG config directory" =
       lib.all (file: lib.hasPrefix "/home/fixture/.config/" file.target) (filesOf shell);
     "every file has a store source without evaluation-time builds" = storeSources shell;
-    "a file outside the home directory is rejected" =
+    "home-relative file targets cannot escape" =
       fails (evalHome [ { files."../outside".text = "x"; } ]).configuration.manifest.version
       && fails (evalHome [ { files."/etc/outside".text = "x"; } ]).configuration.manifest.version
-      && fails escapedNixos.config.system.build.toplevel.drvPath;
+      && fails escapedNixos.system.build.toplevel.drvPath;
+    "traversal in an XDG root cannot hide from the target check" =
+      fails (evalHome [{
+        xdg.config.directory = "/home/fixture/../escape";
+        xdg.config.files.probe.text = "x";
+      }]).configuration.manifest.version
+      && fails escapedXdgNixos.system.build.toplevel.drvPath;
     "a file with both text and source is rejected" =
       fails (builtins.toJSON (filesOf (evalHome [ { files."both" = { text = "x"; source = ./default.nix; }; } ])));
     "without a secrets backend there is no secret path" =
@@ -527,7 +547,7 @@ in
         homeMod.quickshell.clockPrecision = "Sometimes";
       }
     ]) "quickshell/default/DesktopPolicy.qml").source.text);
-    "it asks nothing from the host" = bar.requires == requires { };
+    "it wants nothing from the host" = bar.wants == emptyKinds;
   };
 
   home-native = mkCheck "home-native" {
@@ -551,6 +571,19 @@ in
       (configFile nativeFiles "environment.d/60-home.conf").source.text == "FIRST=\"a b\"\nSECOND=\"one:two\"\n";
     "only a nonempty environment yields an environment.d file" =
       configFile (evalHome [ ]) "environment.d/60-home.conf" == null;
+    "an absolute XDG root outside the home may be set explicitly" =
+      let
+        profile = evalHome [{
+          xdg.config.directory = "/srv/config/fixture";
+          xdg.config.files.probe.text = "x";
+        }];
+        files = filesOf profile;
+      in
+      map (file: file.target) files == [
+        "/srv/config/fixture/environment.d/60-home.conf"
+        "/srv/config/fixture/probe"
+      ] && (fileAt "/srv/config/fixture/environment.d/60-home.conf" files).source.text
+        == "XDG_CONFIG_HOME=\"/srv/config/fixture\"\n";
     "a duplicate target is refused across the home and XDG groups" =
       fails (evalHome [{
         files.".config/conflict".text = "first";
@@ -564,7 +597,7 @@ in
       lib.all (name: fails (evalHomeWith { ${name} = null; } [ ]).configuration.manifest.version)
         [ "name" "hjem-lib" "osOptions" "utils" ];
     "a disabled profile delivers no files or packages and asks for nothing" =
-      filesOf disabledHome == [ ] && disabledHome.configuration.packages == [ ] && disabledHome.requires == requires { };
+      filesOf disabledHome == [ ] && disabledHome.configuration.packages == [ ] && disabledHome.wants == { };
   };
 }
 // lib.listToAttrs (map
@@ -576,24 +609,27 @@ in
       in
       storeSources enabled
       && lib.all evaluates enabled.configuration.packages
-      && enabled.requires ? services;
+      && builtins.deepSeq enabled.wants (lib.attrNames enabled.wants == lib.attrNames emptyKinds);
   }))
   programModules)
 // {
   fleet-nixos = mkCheck "fleet-nixos" {
     "a desktop user gets the compositor on a workstation" = (nixos "ws-1").programs.hyprland.enable;
-    "her portals are provided" = (nixos "ws-1").contract.provides.portals.hyprland && (nixos "ws-1").contract.provides.portals.gtk;
-    "every user is a named requester" =
-      lib.attrNames (nixos "ws-1").contract.requests == [ "system" "user alice" "user bob" ];
-    "the contract holds" = failing (nixos "ws-1") == [ ];
+    "her portal backends are installed" = workstationPortals;
+    "the compositor want keeps its source and default parameters" =
+      ws-1.config.sysMod.wanted.services.hyprland == {
+        sources = [ "user alice" ];
+        parameters.required = true;
+      };
+    "the workstation fulfils its users' wants" = failing ws-1.config == [ ];
     "files are delivered through Hjem" =
       lib.hasPrefix builtins.storeDir
         "${(userConfigFiles "ws-1" "alice")."hypr/hyprland.lua".source or ""}";
     "packages are delivered through Hjem" = lib.elem "fish" (map lib.getName (hjemUser "ws-1" "alice").packages);
     "environment is delivered through Hjem" =
       ((hjemUser "ws-1" "alice").environment.sessionVariables.EDITOR or null) == "vi";
-    "a host can ask for audio itself" =
-      (nixos "ws-3").services.pipewire.enable && (nixos "ws-3").security.rtkit.enable && !(nixos "ws-3").programs.hyprland.enable;
+    "a host can enable audio without enabling the compositor" =
+      pipewireActive (nixos "ws-3") && !(nixos "ws-3").programs.hyprland.enable;
     "a host override reaches the user" =
       lib.hasInfix "SUPER + SPACE" (userConfigFiles "ws-2" "alice")."hypr/hyprland.lua".text;
     "the greeter follows the compositor" =
@@ -620,60 +656,79 @@ in
   };
 
   fleet-refusal = mkCheck "fleet-refusal" {
-    "NixOS server: the error names user and host" =
-      mentions "service 'hyprland' is requested by user carol but host 'nixos-server' does not provide it"
-        (failing serverWithDesktopUser.config);
-    "NixOS server: the system does not build" = fails serverWithDesktopUser.config.system.build.toplevel.drvPath;
-    "NixOS server: no compositor was enabled" = !serverWithDesktopUser.config.programs.hyprland.enable;
-    "manual server refuses the user who asked" =
-      mentions "requested by user carol but host 'manual-server'" (rejectedUser "manual-server" "carol").errors
-      && fails (rejected "manual-server").hjemConfigurations."carol@manual-server".manifest.version;
-    "and nobody else on that host" =
-      (rejected "manual-server").hjemConfigurations."bob@manual-server".manifest.version == 3;
-    "users of one host who disagree are both refused" =
-      mentions "conflicting mode" (rejectedUser "manual-conflict" "gina").errors
-      && mentions "conflicting mode" (rejectedUser "manual-conflict" "hugo").errors;
-    "alone, the same optional request only warns" =
-      let
-        alone = (fleetOf { man-srv.users = [ "gina" ]; }).verdicts."gina@man-srv";
-      in
-      alone.errors == [ ] && builtins.length alone.warnings == 1;
-    "a user switched off in Hjem asks for nothing" =
-      failing disabledUser == [ ] && !disabledUser.programs.hyprland.enable && !(disabledUser.contract.requests ? "user carol");
+    "NixOS server: the error names user, want and host" =
+      wantedDiagnostic "nixos-server" "service" "hyprland" [ "carol" ] (failing serverWithDesktopUser.config);
+    "NixOS server: the system is refused" = fails serverWithDesktopUser.config.system.build.toplevel.drvPath;
+    "NixOS server: the want cannot turn graphics on" =
+      !serverWithDesktopUser.config.programs.hyprland.enable && !serverWithDesktopUser.config.hardware.graphics.enable;
+    "unsupported required service and portal names fail" =
+      wantedDiagnostic "ws-1" "service" "cups" [ "alice" ] (failing unsupported)
+      && wantedDiagnostic "ws-1" "portal" "kde" [ "alice" ] (failing unsupported);
+    "unsupported optional service and portal names only warn" =
+      wantedDiagnostic "ws-1" "service" "pulseaudio" [ "alice" ] unsupported.warnings
+      && wantedDiagnostic "ws-1" "portal" "kwallet" [ "alice" ] unsupported.warnings
+      && !wantedDiagnostic "ws-1" "service" "pulseaudio" [ "alice" ] (failing unsupported)
+      && !wantedDiagnostic "ws-1" "portal" "kwallet" [ "alice" ] (failing unsupported);
+    "a known name checks the final compositor, PipeWire or portal state" =
+      wantedDiagnostic "ws-1" "service" "hyprland" [ "alice" ] (failing disabledProviders)
+      && wantedDiagnostic "ws-1" "service" "pipewire" [ "alice" ] (failing disabledProviders)
+      && wantedDiagnostic "ws-1" "portal" "hyprland" [ "alice" ] (failing disabledProviders);
+    "disabled Hjem users do not cause failures or start graphics" =
+      failing disabledUser == [ ] && !disabledUser.programs.hyprland.enable;
     "a deployed user without an account is reported as such" =
-      mentions "user 'erin' is deployed here but has no" (failing (rejectedNixos "no-account"));
+      diagnoses [ "user 'erin' is deployed here but has no" ] (failing (rejectedNixos "no-account"));
     "disabling Hjem does not waive a deployed user's account" =
-      mentions "user 'erin' is deployed here but has no" (failing (rejectedNixos "disabled-no-account"))
+      diagnoses [ "user 'erin' is deployed here but has no" ] (failing (rejectedNixos "disabled-no-account"))
       && fails (rejectedNixos "disabled-no-account").system.build.toplevel.drvPath;
-    "a host may not contradict its facts" =
-      mentions "hostName fact is \"bad-name\"" (failing (rejectedNixos "identity-mismatch"));
-    "a host may not rewrite its facts" = fails (rejectedNixos "facts-override").contract.facts.kind;
-    "a manual host may not claim secrets" =
-      fails (rejected "manual-secret").hjemConfigurations."bob@manual-secret".manifest.version;
+    "a host may not contradict its hostname fact" =
+      diagnoses [ "hostName fact is \"bad-name\"" ] (failing (rejectedNixos "identity-mismatch"))
+      && fails (rejectedNixos "identity-mismatch").system.build.toplevel.drvPath;
+    "a host's _module.args cannot override authoritative facts" =
+      let cfg = (edge "facts-override").nixosConfigurations.facts-override.config;
+      in cfg.networking.hostName == "bad-facts"
+        && cfg.networking.useNetworkd && !cfg.networking.networkmanager.enable
+        && !cfg.sysMod.desktop.enable && !cfg.programs.hyprland.enable && !cfg.hardware.graphics.enable
+        && evaluates cfg.system.build.toplevel;
+    "a standalone host refuses a system module" =
+      diagnoses [ "hosts/sa-system/default.nix" "standalone" ] (rejected "standalone-system").problems.standalone-system
+      && fails (rejected "standalone-system").hjemConfigurations."bob@standalone-system".manifest.version;
   };
 
   fleet-secrets = mkCheck "fleet-secrets" {
-    "a requested secret is declared for agenix" = (nixos "sec-1").age.secrets ? demo-token;
+    "a wanted secret is declared for agenix" = (nixos "sec-1").age.secrets ? demo-token;
     "it belongs to the one user who asked" = (nixos "sec-1").age.secrets.demo-token.owner == "dave";
     "it has the requested mode" = (nixos "sec-1").age.secrets.demo-token.mode == "0400";
     "the user layer gets a path, not a value" =
       (userConfigFiles "sec-1" "dave")."demo/env".text == "TOKEN_FILE=/run/agenix/demo-token";
-    "the contract holds" = failing (nixos "sec-1") == [ ];
-    "hosts without requests declare no secret" = (nixos "srv-2").age.secrets == { };
-    "without a backend the secret is refused" =
-      mentions "secret 'demo-token' is requested by user dave but host 'sec-1' does not provide it"
-        (failing (secretHost null));
-    "without its ciphertext the secret is refused" =
-      mentions "secret 'demo-token'" (failing (secretHost withoutCiphertext));
-    "a secret has exactly one reader" =
-      mentions "secret 'demo-token' is requested by user dana, user dave" (failing (rejectedNixos "shared-secret"));
-    "and that holds before the ciphertext exists" =
-      mentions "exactly one reader"
-        (failing (withSecrets withoutCiphertext { inherit (inventory.invalid) shared-secret; }).nixosConfigurations.shared-secret.config);
+    "the configured secret has the expected recipient and ciphertext" =
+      (nixos "sec-1").age.rekey.hostPubkey == (import ./fleet/hosts/sec-1/facts.nix).hostKey
+      && toString (nixos "sec-1").age.secrets.demo-token.rekeyFile == toString ./fleet/secrets/demo-token.age;
+    "the backend fulfils the want" = failing (nixos "sec-1") == [ ];
+    "hosts without secret wants declare no secret" = (nixos "srv-2").age.secrets == { };
+    "a required secret without a backend fails with its source" =
+      wantedDiagnostic "sec-1" "secret" "demo-token" [ "dave" ] (failing (secretHost null));
+    "a required secret without ciphertext fails with its source" =
+      wantedDiagnostic "sec-1" "secret" "demo-token" [ "dave" ] (failing (secretHost withoutCiphertext));
+    "an optional secret warns whether missing a backend or ciphertext" =
+      lib.all (backend:
+        let cfg = optionalSecretHost backend;
+        in wantedDiagnostic "sec-1" "secret" "demo-token" [ "dana" ] cfg.warnings
+          && failing cfg == [ ])
+        [ null withoutCiphertext ];
+    "the runtime secret path may not be overridden" =
+      let cfg = extend fleet.nixosConfigurations.sec-1 {
+        age.secrets.demo-token.path = "/run/not-the-registered-path";
+      };
+      in wantedDiagnostic "sec-1" "secret" "demo-token" [ "dave" ] (failing cfg);
+    "the single-reader rule includes both users, with or without ciphertext" =
+      lib.all (backend:
+        let
+          cfg = (withSecrets backend { inherit (inventory.invalid) shared-secret; }).nixosConfigurations.shared-secret.config;
+        in diagnoses [ "host 'shared-secret'" "secret 'demo-token'" "user dana" "user dave" "exactly one reader" ] (failing cfg))
+        [ secrets withoutCiphertext ];
   };
 
-  # The one check that needs a build: the copy `agenix rekey` produced for
-  # the fixture host must open with that host's key.
+  # The copy `agenix rekey` produced must open with the fixture host's key.
   fleet-secret-decrypts = pkgs.runCommand "check-fleet-secret-decrypts"
     { nativeBuildInputs = [ pkgs.rage ]; }
     ''
@@ -682,25 +737,67 @@ in
       touch $out
     '';
 
-  fleet-foreign = mkCheck "fleet-foreign" {
-    "a manual host uses its declared provides" = lib.elem "/home/alice/.config/hypr/hyprland.lua" (targetsOf "alice@man-ws");
-    "a host override applies off NixOS too" = lib.elem "/home/alice/.config/demo/host" (targetsOf "alice@man-ws");
-    "home directories can be overridden" = lib.all (lib.hasPrefix "/srv/home/bob/") (targetsOf "bob@man-srv");
-    "packages travel with the configuration" = lib.elem "fish" (map lib.getName (home "bob@man-srv").packages);
-    "environment becomes an environment.d file" =
-      lib.elem "/home/alice/.config/environment.d/60-home.conf" (targetsOf "alice@man-ws");
-    "NixOS users are not exported standalone" = !(fleet.hjemConfigurations ? "alice@ws-1");
-    "another architecture uses its own packages" =
-      lib.all (package: package.system == "aarch64-linux") (home "bob@man-arm").packages;
-  };
+  standalone-manifest =
+    let
+      native = hjemUser "ws-1" "alice";
+      fileToJson = inputs.hjem.hjem-lib.${pkgs.stdenv.hostPlatform.system}.fileToJson;
+      nixosFiles = map fileToJson (lib.filter (file: file.enable) (lib.concatMap lib.attrValues [
+        native.files native.xdg.cache.files native.xdg.config.files native.xdg.data.files native.xdg.state.files
+      ]));
+      environmentTarget = "${native.directory}/.config/environment.d/60-home.conf";
+      environment = fileAt environmentTarget aliceStandalone.manifest.files;
+      standaloneFiles = lib.filter (file: file.target != environmentTarget) aliceStandalone.manifest.files;
+      normalize = files: lib.sort (a: b: a.target < b.target) (map
+        (file: (removeAttrs file [ "source" ]) // { target = lib.removePrefix "${native.directory}/" file.target; })
+        files);
+      wanted = fleet.wants."alice@sa-ws";
+      disabled = disabledStandalone.hjemConfigurations."carol@disabled-standalone";
+      manifest = pkgs.writeText "standalone-v3.json" (builtins.toJSON aliceStandalone.manifest);
+      nixosManifest = pkgs.writeText "nixos-v3.json" (builtins.toJSON nixosFiles);
+      conditions = mkCheck "standalone-parity" {
+        "both paths deliver the same targets and link metadata" = normalize nixosFiles == normalize standaloneFiles;
+        "both paths install the same packages" =
+          lib.sort lib.lessThan (map (p: p.outPath) native.packages)
+          == lib.sort lib.lessThan (map (p: p.outPath) aliceStandalone.packages);
+        "the host override reaches standalone" =
+          (fileAt "${native.directory}/.config/demo/host" standaloneFiles).source.text == "fixture workstation";
+        "only standalone writes environment.d for the same EDITOR" =
+          native.environment.sessionVariables.EDITOR == "vi"
+          && fileAt environmentTarget nixosFiles == null
+          && environment.source.text == "EDITOR=\"vi\"\n";
+        "standalone reports wants without refusing an unsupported service" =
+          wanted.services.hyprland.required && wanted.portals.hyprland.required
+          && wanted.services.cups.required && aliceStandalone.manifest.version == 3;
+        "disabled standalone users export no files, packages or wants" =
+          disabled.manifest.files == [ ] && disabled.packages == [ ]
+          && disabledStandalone.wants."carol@disabled-standalone" == { };
+      };
+    in pkgs.runCommand "check-standalone-manifest" {
+      nativeBuildInputs = [ pkgs.cue pkgs.jq pkgs.diffutils ];
+      inherit manifest nixosManifest;
+      parity = conditions.drvPath;
+    } ''
+      export CUE_CACHE_DIR="$TMPDIR/cue-cache" CUE_CONFIG_DIR="$TMPDIR/cue-config"
+      cue vet -c ${inputs.hjem.outPath}/manifest/v3.cue "$manifest"
+      jq -r 'sort_by(.target)[] | select(.source != null) | [.target, .source] | @tsv' "$nixosManifest" > old-sources
+      jq -r --arg env ${lib.escapeShellArg environmentTarget} \
+        '.files | sort_by(.target)[] | select(.target != $env and .source != null) | [.target, .source] | @tsv' "$manifest" > new-sources
+      diff -u <(cut -f1 old-sources) <(cut -f1 new-sources)
+      while IFS=$'\t' read -r target old_source && IFS=$'\t' read -r _ new_source <&3; do
+        if ! diff -qr -- "$old_source" "$new_source"; then echo "source contents differ at $target" >&2; exit 1; fi
+      done < old-sources 3< new-sources
+      touch "$out"
+    '';
 
   fleet-inventory = mkCheck "fleet-inventory" {
-    "seven NixOS deployments and three standalone users" =
-      lib.length (lib.attrNames fleet.nixosConfigurations) == 7
-      && lib.length (lib.attrNames fleet.hjemConfigurations) == 3;
+    "four NixOS hosts and only the standalone user are exported" =
+      lib.attrNames fleet.nixosConfigurations == [ "sec-1" "srv-1" "srv-arm" "ws-1" ]
+      && lib.attrNames fleet.hjemConfigurations == [ "alice@sa-ws" ]
+      && lib.attrNames fleet.wants == [ "alice@sa-ws" ];
     "systems come from the facts" = lib.sort lib.lessThan fleet.systems == [ "aarch64-linux" "x86_64-linux" ];
     "every deployable thing has its own check" =
-      lib.attrNames (fleet.checksFor "aarch64-linux") == [ "home-bob@man-arm" "nixos-srv-arm" ];
+      lib.attrNames (fleet.checksFor "aarch64-linux") == [ "nixos-srv-arm" ]
+      && lib.attrNames (fleet.checksFor "x86_64-linux") == [ "home-alice@sa-ws" "nixos-sec-1" "nixos-srv-1" "nixos-ws-1" ];
     "every check derivation evaluates" =
       lib.all (platform: lib.all evaluates (lib.attrValues (fleet.checksFor platform))) fleet.systems;
     "an unknown user is rejected" = fails (fleetOf { ws-1.users = [ "nobody" ]; }).nixosConfigurations.ws-1.config.networking.hostName;
@@ -714,15 +811,19 @@ in
     "a user listed twice is rejected" =
       fails (fleetOf { ws-1.users = [ "alice" "alice" ]; }).nixosConfigurations.ws-1.config.networking.hostName;
     "a home for an unlisted user is rejected" =
-      fails (fleetOf { man-srv = { users = [ "bob" ]; homes.bbo = "/srv/home/bob"; }; }).hjemConfigurations."bob@man-srv".manifest.version;
+      fails (fleetOf { sa-ws = { users = [ "bob" ]; homes.bbo = "/srv/home/bob"; }; }).hjemConfigurations."bob@sa-ws".manifest.version;
     "a relative home is rejected" =
-      fails (fleetOf { man-srv = { users = [ "bob" ]; homes.bob = "srv/home/bob"; }; }).hjemConfigurations."bob@man-srv".manifest.version;
+      fails (fleetOf { sa-ws = { users = [ "bob" ]; homes.bob = "srv/home/bob"; }; }).hjemConfigurations."bob@sa-ws".manifest.version;
     "a home override on a NixOS host is rejected" =
       fails (fleetOf { ws-1 = { users = [ "alice" ]; homes.alice = "/srv/alice"; }; }).nixosConfigurations.ws-1.config.networking.hostName;
+    "a standalone home directory may be relocated without losing files or packages" =
+      relocatedHome.manifest.files != [ ]
+      && lib.all (file: lib.hasPrefix "/srv/home/bob/" file.target) relocatedHome.manifest.files
+      && lib.elem "fish" (map lib.getName relocatedHome.packages);
     "moduleArgs reach users inside NixOS" =
       withArgs.nixosConfigurations.srv-1.config.hjem.users.frank.xdg.config.files."demo/greeting".text == "hello";
     "moduleArgs reach standalone users" =
-      (fileAt "/home/frank/.config/demo/greeting" withArgs.hjemConfigurations."frank@man-srv".manifest.files).source.text == "hello";
+      (fileAt "/home/frank/.config/demo/greeting" withArgs.hjemConfigurations."frank@sa-ws".manifest.files).source.text == "hello";
     "moduleArgs may not shadow framework arguments" =
       lib.all (arg: fails (lib.attrNames (buildFleet {
         moduleArgs.${arg} = { };
@@ -769,24 +870,24 @@ in
       fails (rejectedNixos "account-typo").networking.hostName
       && refused "account-typo" "users/kent/account.nix" "descripton";
     "also on a host without a system evaluation" =
-      fails (rejected "account-typo-manual").hjemConfigurations."kent@account-typo-manual".manifest.version
-      && refused "account-typo-manual" "users/kent/account.nix" "descripton";
+      fails (rejected "account-typo-standalone").hjemConfigurations."kent@account-typo-standalone".manifest.version
+      && refused "account-typo-standalone" "users/kent/account.nix" "descripton";
     # tryEval proves refusal; the condition names preserve file/field context.
     "NixOS refuses users/mira/account.nix: uid is a string" =
       fails (rejectedNixos "account-uid-nixos").networking.hostName;
-    "manual refuses users/mira/account.nix: uid is a string" =
-      fails (rejected "account-uid-manual").hjemConfigurations."mira@account-uid-manual".manifest.version;
+    "standalone refuses users/mira/account.nix: uid is a string" =
+      fails (rejected "account-uid-standalone").hjemConfigurations."mira@account-uid-standalone".manifest.version;
     "NixOS refuses users/nick/account.nix: description is a list" =
       fails (rejectedNixos "account-description-nixos").networking.hostName;
-    "manual refuses users/nick/account.nix: description is a list" =
-      fails (rejected "account-description-manual").hjemConfigurations."nick@account-description-manual".manifest.version;
+    "standalone refuses users/nick/account.nix: description is a list" =
+      fails (rejected "account-description-standalone").hjemConfigurations."nick@account-description-standalone".manifest.version;
   };
 
   fleet-packages = mkCheck "fleet-packages" {
     "the overlay reaches the NixOS system's pkgs" = withPolicy.nixosConfigurations.srv-1.pkgs ? fleetMarker;
     "nixpkgs config reaches the NixOS system's pkgs" = withPolicy.nixosConfigurations.srv-1.pkgs.config.allowUnfree;
     "a user inside NixOS installs from them" = followsPolicy (installedBy withPolicy).nixos;
-    "a standalone user on a manual host gets it" = followsPolicy (installedBy withPolicy).manual;
+    "a standalone user gets it too" = followsPolicy (installedBy withPolicy).standalone;
     "without a policy the same deployments get neither" =
       !(withoutPolicy.nixosConfigurations.srv-1.pkgs ? fleetMarker)
       && lib.all (names: !(lib.elem "fleet-marker" names) && !(lib.elem "cowsay" names)) (lib.attrValues (installedBy withoutPolicy));
@@ -800,4 +901,4 @@ in
     lib.nameValuePair "fleet-host-${name}" (mkCheck "fleet-host-${name}" {
       "${name} evaluates to a system" = evaluates configuration.config.system.build.toplevel;
     }))
-  fleet.nixosConfigurations
+  nixosSystems

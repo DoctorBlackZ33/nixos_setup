@@ -1,7 +1,7 @@
 # NixOS infrastructure and standalone Hjem
 
 **Mod is general, Conf is specific.** `framework/` holds general modules,
-the contract and the adapters. Everything else in this repository is values:
+shared types and delivery wiring. Everything else in this repository is values:
 who runs where, what each host is, who each user is and what they want.
 
 `docs/spec.md` describes the current architecture and changes with the code.
@@ -21,17 +21,17 @@ options, outputs, commands and module-system traps.
 ├── hosts/<host>/facts.nix          # what the host is (data)
 ├── hosts/<host>/facter.json        # optional hardware report, fills gaps in facts
 ├── hosts/<host>/default.nix        # hostConf (NixOS only)
-├── hosts/<host>/provides.nix       # manual hosts: capabilities supplied by hand
 ├── hosts/<host>/users/<user>.nix   # optional: this user on this host
 └── framework/
     ├── flake-module.nix            # inventory + tree -> outputs, checks, tools
-    ├── lib/                        # capabilities, contract, reconcile, facts, accounts, fleet, sections
+    ├── lib/                        # shared types, facts, accounts, fleet, sections
     ├── home/<program>.nix          # native Hjem modules (homeMod.<program> options)
     ├── system/common/              # base NixOS system modules
     ├── system/nixos/               # NixOS-only system modules and capability providers
+    ├── system/wants.nix            # NixOS: merge and check enabled users' wants
     ├── system/optional/            # providers switched on by a flake setting (secrets)
-    ├── standalone.nix             # native Hjem user -> standalone manifest and packages
-    ├── adapters/                   # NixOS, Hjem and standalone glue
+    ├── standalone.nix             # native Hjem user -> manifest, packages and wants
+    ├── adapters/                   # NixOS account and Hjem registration wiring
     └── checks/                     # unit checks and a synthetic fleet
 ```
 
@@ -43,7 +43,7 @@ never repeats it.
 | `managed` | System | Users |
 |---|---|---|
 | `nixos` | `nixosConfigurations.<name>` | inside the system, through Hjem |
-| `manual` | none | `hjemConfigurations."<user>@<name>"` |
+| `standalone` | none | `hjemConfigurations."<user>@<name>"`, `wants."<user>@<name>"` |
 
 `facts.kind` (`workstation` or `server`) is what general modules gate on: the
 network backend, sshd, the server baseline, and whether the host offers a
@@ -53,42 +53,41 @@ The root flake exports the discovered modules as `modules.nixos` and
 `modules.hjem`. NixOS and standalone import the same Hjem modules, user
 profiles and optional host user overrides.
 
-## The contract
+## What users want from the host
 
-User modules and hosts say what they need; provider modules supply it and
-report what the system really has; one pure function compares the two.
+User modules declare capabilities or facts they need; system settings belong
+in the host's NixOS configuration. For example:
 
 ```nix
-homeMod.requires.services.hyprland = { };            # a system service
-homeMod.requires.portals.gtk = { };                  # a desktop portal backend
-homeMod.requires.pam.hyprlock = { };                 # a PAM service
-homeMod.requires.secrets.token = { mode = "0400"; }; # a secret, as a runtime path
-homeMod.requires.facts."gpu.vendor" = { };           # a host fact that must be known
+homeMod.wants.services.hyprland = { };            # a system service
+homeMod.wants.portals.gtk = { };                  # a desktop portal backend
+homeMod.wants.pam.hyprlock = { };                 # a PAM service
+homeMod.wants.secrets.token = { mode = "0400"; }; # a secret, as a runtime path
+homeMod.wants.facts."gpu.vendor" = { };           # a host fact that must be known
 # every entry accepts `required = false`: a miss then only warns
 ```
 
-Host-level requests still use `contract.requires`.
-
-- Requests keep their source, so an error reads
-  `service 'hyprland' is requested by user carol but host 'nas' does not provide it`.
-- One requester needing something makes it required; requesters who disagree
-  on a parameter are an error.
-- Providers live in `framework/system/nixos/` (`desktop.nix`, `audio.nix`,
-  `pam.nix`). The desktop and audio providers offer only where
-  `sysMod.desktop.enable` / `sysMod.audio.enable` is true, which defaults to
-  workstations. A desktop user placed on a server is therefore refused instead
-  of turning the server into a desktop.
-- Facts are typed, `null` means unknown, and a requirement on an unknown or
-  false fact fails.
+- NixOS merges the wants of enabled Hjem users into `sysMod.wanted`. Each
+  entry records `sources` (for example, `"user alice"`) and `parameters`;
+  one required want makes it required, and differing parameter values are
+  an error naming both users.
+- Providers in `framework/system/nixos/` inspect the merged wants and set
+  ordinary NixOS options. Required misses fail; optional ones warn. The
+  desktop provider defaults to workstations: a user who wants a compositor
+  cannot turn a headless server into a desktop. PipeWire is enabled by a
+  user want or explicitly with `sysMod.audio.enable = true`.
+- Facts are typed. A wanted fact is unavailable if it is `null`, `false`,
+  an empty string, an empty list or an empty set.
+- Standalone only exports each user's wants as data. Evaluating the
+  corresponding `hjemConfigurations` entry warns once if the user wants
+  anything, but this flake does not check or configure the distribution's
+  system. Disabled users emit no wants, files or packages.
 
 Inspect a host:
 
 ```sh
 F='path:/home/black/experimental'
-nix eval --json "$F#nixosConfigurations.desktop.config.contract.facts"
-nix eval --json "$F#nixosConfigurations.desktop.config.contract.provides.services"
-nix eval --json "$F#nixosConfigurations.desktop.config.contract.wanted" \
-  --apply 'w: builtins.mapAttrs (_: kind: builtins.mapAttrs (_: want: want.sources) kind) w'
+nix eval --json "$F#nixosConfigurations.desktop.config.sysMod.wanted"
 ```
 
 ## Common tasks
@@ -129,15 +128,17 @@ sysMod.accounts.black.groups = [ "wheel" "networkmanager" "video" "input" ];
 
 `groups` or `services` in an account file, or a misspelled field, fails the
 build with the file and the field named. On a NixOS host, a deployed user who
-has no account at all is reported by name. On manual hosts the login belongs
-to the distribution; the account file is checked there but not applied.
+has no account at all is reported by name, even if their Hjem profile is
+disabled. On standalone hosts the login belongs to the distribution; the
+account file is checked there but not applied.
 `hosts/<host>/users/<user>.nix` is optional and holds what differs for the
 user layer on that host.
 
-**Add a non-NixOS host.** Create `facts.nix` with `managed = "manual"` and
-optionally `provides.nix` for capabilities the distribution supplies, such
-as `services.hyprland = true`. Add the deployment and its users to the
-inventory, then on that machine:
+**Add a non-NixOS host.** Create `facts.nix` with `managed = "standalone"`
+and no `default.nix`. Add the deployment and its users to the inventory.
+Use `homes.<user>` there for an absolute path other than `/home/<user>`.
+Inspect `wants."<user>@<name>"` for what the user expects from the host, then
+on that machine:
 
 ```sh
 nix run "$F#hjem" -- standalone switch --flake "$F" --flake-attr 'hjemConfigurations."<user>@<name>"'
@@ -171,9 +172,10 @@ environment.systemPackages = [ pkgs.unstable.<name> ]; # in a hostConf
 reach NixOS systems and standalone users alike. A whole host or profile
 stays on the stable branch.
 
-**Add a capability.** A new *name* of an existing kind needs only a provider
-that enables it and sets `contract.provides.<kind>.<name>`. A new *kind* is one
-entry in `framework/lib/capabilities.nix` plus its provider.
+**Add a capability.** For a new *name*, update the provider for that kind
+to enable it and check the final NixOS option state. For a new *kind*, add
+an entry to `framework/lib/capabilities.nix`, a provider, and a check that
+exercises the resulting system configuration.
 
 **Pass your own inputs to modules.**
 `framework.moduleArgs = { flakeInputs = inputs; };` in `flake.nix` makes
@@ -185,9 +187,13 @@ uses (`inputs`, `pkgs`, `facts`, `framework`, `secretsDirectory`, `osConfig`,
 
 | Name | What it shows |
 |---|---|
-| `desktop` | The libvirt guest as a workstation: facts from `facter.json`, greeter, development tools, audio requested by the host, `black` with Hyprland and Quickshell |
+| `desktop` | The libvirt guest as a workstation: facts from `facter.json`, greeter, development tools, host-enabled audio, `black` with Hyprland and Quickshell |
 | `latitude` | The bare-metal Dell Latitude 5420: ZFS root on a dedicated NVMe partition, systemd-boot on the shared ESP (chainloaded from Arch's GRUB), greeter, audio and the same `black` session |
 | `server` | The same guest as a server: networkd, no compositor, no compilers; `black` gets only the shell profile because the user profiles gate on `facts.kind` |
+| `dev-vm` | The development VM as a workstation, with virtual graphics and `black`'s session |
+
+All four deployments are NixOS. Standalone is exercised by the synthetic
+fleet rather than deployed to a real host here.
 
 `black`'s account (uid 1000, fish) comes from `users/black/account.nix`; the
 two guests import `hosts/common/vm.nix`, which adds the same groups and the
@@ -214,12 +220,12 @@ framework.secrets = {
 ```
 
 and give each NixOS host its SSH host public key as `hostKey` in `facts.nix`.
-A user module requests `homeMod.requires.secrets.<name> = { };` and reads
-`config.homeMod.secretPath "<name>"` (`/run/agenix/<name>`); the value never enters the
-store. `nix run .#agenix -- edit secrets/<name>.age` and
-`nix run .#agenix -- rekey -a` are the operator commands. A secret has exactly
-one reader: the user who asked, or root when the system asked. Only NixOS hosts
-have a secrets backend.
+A user module declares `homeMod.wants.secrets.<name> = { };` and reads
+`config.homeMod.secretPath "<name>"` (`/run/agenix/<name>`); the value never
+enters the store. `nix run .#agenix -- edit secrets/<name>.age` and
+`nix run .#agenix -- rekey -a` are the operator commands. Give each user a
+separate secret; a wanted secret may have only one reader. Only NixOS hosts
+have a secrets backend, and `homeMod.secretPath` throws without one.
 
 ## Checks
 
@@ -232,12 +238,12 @@ evaluates everything:
 | Check | What it covers |
 |---|---|
 | `nixos-<name>`, `home-<user>@<name>` | the NixOS system toplevel or a standalone user's files and packages |
-| `config` | this configuration (`checks.nix`): every input takes nixpkgs from the root (an input whose `nixpkgs` leads elsewhere is reported as `different at: <input path>`); `black` has the same uid, description and shell on every host (credentials and keys are not compared); `pkgs.unstable` is newer than the base on every host; the server stays headless; the graphical layer reaches the workstation only; no contract assertion fails |
-| `framework-*` | framework checks against the same root lock, including the inventory and platform-list guards, account validation and package policy |
+| `config` | this configuration (`checks.nix`): every input takes nixpkgs from the root (an input whose `nixpkgs` leads elsewhere is reported as `different at: <input path>`); `black` has the same uid, description and shell on every host (credentials and keys are not compared); `pkgs.unstable` is newer than the base on every host; the server stays headless; the graphical layer reaches the workstation only; no NixOS assertion fails |
+| `framework-*` | framework checks against the same root lock, including inventory guards, account validation, package policy, wants merging, provider coverage and standalone manifest parity |
 
 Without `--no-build` it also builds every system; `--no-update-lock-file`
 makes the run fail instead of changing a lock. The synthetic fleet in
-`framework/checks/fleet` runs NixOS and manual hosts on two architectures
+`framework/checks/fleet` runs NixOS and standalone hosts on two architectures
 through the same code as the real inventory, including cases that must be
 refused.
 

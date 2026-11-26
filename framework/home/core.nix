@@ -16,15 +16,16 @@ let
       target = lib.removePrefix "${file.relativeTo}/" file.target;
     in
     {
-      assertion = target != "" && !(lib.elem ".." (lib.splitString "/" target));
-      message = "homeMod: target '${target}' must be a nonempty path inside '${file.relativeTo}', without `..`.";
+      assertion = target != "" && !(lib.elem ".." (lib.splitString "/" file.target));
+      message = "homeMod: target '${file.target}' must be a nonempty path inside '${file.relativeTo}', without `..`.";
     };
 in
 {
   options.homeMod = {
-    requires = mkOption {
-      type = framework.contract.requiresType;
-      description = "Capabilities this user configuration needs from the host (R4: capabilities, not packages).";
+    wants = mkOption {
+      type = framework.contract.wantsType;
+      default = { };
+      description = "Capabilities or facts this user configuration needs from the host (R4: not packages).";
     };
 
     secretPath = mkOption {
@@ -37,7 +38,7 @@ in
           "${secretsDirectory}/${name}";
       defaultText = lib.literalExpression ''name: "''${secretsDirectory}/''${name}"'';
       description = ''
-        Runtime path of a secret requested with `homeMod.requires.secrets.<name>`
+        Runtime path of a secret wanted through `homeMod.wants.secrets.<name>`
         (R8: a path, never the value).
       '';
     };

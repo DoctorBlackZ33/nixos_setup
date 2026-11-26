@@ -109,7 +109,7 @@ in
       throw "systems must include every deployment platform (missing: ${lib.concatStringsSep ", " missingSystems})."
     else
       {
-        inherit (fleet) nixosConfigurations hjemConfigurations;
+        inherit (fleet) nixosConfigurations hjemConfigurations wants;
         modules = {
           hjem = discover ./home;
           # Preserve common-before-NixOS definition order when the fleet

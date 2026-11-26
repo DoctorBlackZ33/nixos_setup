@@ -6,7 +6,6 @@ let
   self = {
     inherit capabilities typed;
     contract = import ./contract.nix { inherit lib capabilities typed; };
-    reconcile = import ./reconcile.nix { inherit lib capabilities; };
     sections = import ./sections.nix { inherit lib; };
     modules = import ./modules.nix { inherit lib; };
     inventory = import ./inventory.nix { inherit lib typed; };

@@ -1,7 +1,7 @@
-# No users: the host itself asks for audio.
+# No users: the host itself enables audio.
 { ... }:
 {
   imports = [ ../common/nixos.nix ];
 
-  contract.requires.services.pipewire = { };
+  sysMod.audio.enable = true;
 }

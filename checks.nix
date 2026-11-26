@@ -55,8 +55,9 @@ let
     let
       profile = hosts.${host}.hjem.users.${user};
     in
-    profile.enable && lib.any (lib.hasPrefix "hypr/")
-      (lib.attrNames (lib.filterAttrs (_: file: file.enable) profile.xdg.config.files));
+    profile.enable && lib.any
+      (file: file.enable && lib.hasPrefix "${profile.xdg.config.directory}/hypr/" file.target)
+      (lib.attrValues profile.xdg.config.files);
 in
 {
   perSystem = { pkgs, ... }: {
@@ -78,7 +79,7 @@ in
         !hosts.server.programs.hyprland.enable && !hosts.server.services.greetd.enable;
       "black's session is delivered on the workstation only" =
         hasSession "desktop" "black" && !(hasSession "server" "black");
-      "no contract assertion fails" =
+      "no NixOS assertion fails" =
         lib.all (host: lib.all (assertion: assertion.assertion) host.assertions) (lib.attrValues hosts);
     };
   };

@@ -1,13 +1,11 @@
-# Registers portable modules with Hjem. Kept apart from the module that
-# reads `config.hjem.users`: Hjem builds the users option type from
-# `hjem.extraModules`, so one module doing both is a fixed-point cycle that
-# silently yields empty requirements.
+# Registers portable modules with Hjem. The extra modules and arguments
+# define the user option type, so registration must not read Hjem users.
 { modules, moduleArgs }:
-{ config, lib, facts, framework, inputs, ... }:
+{ config, options, lib, facts, framework, inputs, ... }:
 {
   hjem.extraModules = lib.attrValues modules;
   hjem.specialArgs = moduleArgs // {
     inherit facts framework inputs;
-    inherit (config.contract) secretsDirectory;
+    secretsDirectory = if options ? sysMod.secrets.directory then config.age.secretsDir else null;
   };
 }

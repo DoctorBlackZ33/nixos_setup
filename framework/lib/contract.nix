@@ -1,6 +1,4 @@
-# Option types for requires / provides / facts, derived from the capability
-# table. Plain data (fixtures, hand-written host files) goes through `eval*`
-# so that defaults apply and typos fail in every adapter the same way.
+# Types for resolved host facts and native user wants.
 { lib, capabilities, typed }:
 let
   inherit (lib) mkOption types;
@@ -12,22 +10,22 @@ let
     description = "Whether a miss fails evaluation (true) or only warns (false).";
   };
 
-  requestType = parameters: types.submodule {
+  wantType = parameters: types.submodule {
     options = { required = requiredOption; } // parameters;
   };
 
-  requiresType = types.submodule {
+  wantsType = types.submodule {
     options =
       lib.mapAttrs
         (_: kind: mkOption {
-          type = types.attrsOf (requestType kind.parameters);
+          type = types.attrsOf (wantType kind.parameters);
           default = { };
           inherit (kind) description;
         })
         kinds
       // {
         facts = mkOption {
-          type = types.attrsOf (requestType { });
+          type = types.attrsOf (wantType { });
           default = { };
           description = ''
             Host facts that must be known and truthy, addressed by dotted path,
@@ -37,18 +35,7 @@ let
       };
   };
 
-  providesType = types.submodule {
-    options = lib.mapAttrs
-      (_: kind: mkOption {
-        type = types.attrsOf types.bool;
-        default = { };
-        description = "Which ${kind.label}s this host supplies.";
-      })
-      kinds;
-  };
-
-  # `null` means unknown. A requirement on an unknown fact fails, so facts
-  # carry no invented defaults.
+  # `null` means unknown; facts carry no invented defaults.
   factsType = types.submodule {
     options = {
       name = mkOption {
@@ -65,7 +52,7 @@ let
         description = "Nix system the host runs.";
       };
       managed = mkOption {
-        type = types.enum [ "nixos" "manual" ];
+        type = types.enum [ "nixos" "standalone" ];
         description = ''
           Who owns the system layer: a NixOS configuration, or nobody
           (only the user layer is deployed).
@@ -128,10 +115,7 @@ let
   };
 in
 {
-  inherit requiresType providesType factsType;
-
-  evalRequires = requires: typed.eval requiresType [ requires ];
-  evalProvides = provides: typed.eval providesType [ provides ];
+  inherit wantsType;
 
   # Later definitions win over earlier ones only through priorities, so
   # callers pass detected values wrapped in `lib.mkDefault`.

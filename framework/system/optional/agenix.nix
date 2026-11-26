@@ -4,22 +4,20 @@
 # together with both upstream modules, only when the config flake sets
 # `framework.secrets`. The rekey module refuses to evaluate without a master
 # identity, even on hosts that have no secret.
-{ config, lib, ... }:
+{ config, lib, framework, facts, ... }:
 let
   inherit (lib) mkOption types;
-  inherit (config.contract) facts wanted;
+  inherit (config.sysMod) wanted;
+  inherit (framework.capabilities) checkWants;
   cfg = config.sysMod.secrets;
 
   file = name: cfg.directory + "/${name}.age";
   available = lib.filterAttrs (name: _: builtins.pathExists (file name)) wanted.secrets;
 
-  # A secret has exactly one reader: the user who asked, or root when the
-  # system asked.
-  owner = want:
-    let
-      source = builtins.head want.sources;
-    in
-    if lib.hasPrefix "user " source then lib.removePrefix "user " source else "root";
+  owner = want: lib.removePrefix "user " (builtins.head want.sources);
+
+  ciphertextChecks = checkWants facts.name "secrets" wanted.secrets (name:
+    if available ? ${name} then null else "the ciphertext '${name}.age' is missing");
 in
 {
   options.sysMod.secrets = {
@@ -51,32 +49,36 @@ in
       (name: want: {
         rekeyFile = file name;
         owner = lib.mkDefault (owner want);
-        inherit (want) mode;
+        inherit (want.parameters) mode;
       })
       available;
 
-    contract.secretsDirectory = config.age.secretsDir;
-    contract.provides.secrets = lib.mapAttrs (name: _: available ? ${name}) wanted.secrets;
-
-    assertions =
-      # Asked of every request, with or without a ciphertext: two readers of
-      # one secret would otherwise only surface once the file exists.
-      lib.mapAttrsToList
-        (name: want: {
-          assertion = builtins.length want.sources == 1;
-          message = ''
-            host '${facts.name}': secret '${name}' is requested by ${lib.concatStringsSep ", " want.sources}.
-            A secret has exactly one reader here; give each consumer its own secret.
-          '';
-        })
-        wanted.secrets
-      # The user layer is told `<secretsDir>/<name>`; a moved secret would
-      # make that path wrong.
-      ++ lib.mapAttrsToList
-        (name: _: {
-          assertion = config.age.secrets.${name}.path == "${config.age.secretsDir}/${name}";
-          message = "host '${facts.name}': age.secrets.${name}.path must stay at its default; modules are handed that path.";
-        })
-        available;
+    inherit (ciphertextChecks) warnings;
+    assertions = lib.mkMerge [
+      ciphertextChecks.assertions
+      (lib.mkIf (wanted.secrets != { }) (
+        # A second reader is invalid even when the ciphertext is missing.
+        lib.mapAttrsToList
+          (name: want: {
+            assertion = builtins.length want.sources == 1;
+            message = ''
+              host '${facts.name}': secret '${name}' is wanted by ${lib.concatStringsSep ", " want.sources}.
+              A secret has exactly one reader here; give each consumer its own secret.
+            '';
+          })
+          wanted.secrets
+        # User modules get `<secretsDir>/<name>`; a moved secret would make
+        # that path wrong.
+        ++ lib.mapAttrsToList
+          (name: want: {
+            assertion = config.age.secrets.${name}.path == "${config.age.secretsDir}/${name}";
+            message = ''
+              host '${facts.name}': secret '${name}' is wanted by ${lib.concatStringsSep ", " want.sources}.
+              age.secrets.${name}.path must stay at its default; user modules are handed that path.
+            '';
+          })
+          available
+      ))
+    ];
   };
 }

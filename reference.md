@@ -91,15 +91,17 @@ Outputs of this repository:
 | Output | Contents |
 |---|---|
 | `nixosConfigurations.<name>` | one per deployment whose host is `managed = "nixos"` |
-| `hjemConfigurations."<user>@<name>"` | one per user on a manual host; the value `hjem standalone switch` reads |
+| `hjemConfigurations."<user>@<name>"` | one per standalone user; the `{ manifest; packages; }` value `hjem standalone switch` reads |
+| `wants."<user>@<name>"` | the same standalone user's typed wants; empty for a disabled user, not a fulfilment check |
+| `modules.{nixos,hjem}` | the discovered NixOS and Hjem module registries |
 | `checks.<platform>.*` | `nixos-<name>`, `home-<user>@<name>`, `config`, and `framework-*` (see Checks in section 4) |
 | `packages.<system>.{hjem,agenix}` | operator tools at the locked revisions (`agenix` only with secrets enabled) |
 | `formatter.<system>` | Alejandra |
 | `agenix-rekey` | read by the agenix CLI; only with secrets enabled |
 
 `framework/flake-module.nix` is imported directly by the root flake.
-`nix flake check` may report `hjemConfigurations` as an unknown output; it
-is consumed by Hjem.
+`nix flake check` may report `hjemConfigurations` and `wants` as unknown
+outputs; Hjem consumes the former and operators can inspect the latter.
 
 ### Evaluation, realization, activation
 
@@ -127,11 +129,11 @@ nix build --no-link "$F#checks.x86_64-linux.nixos-desktop"
 # update the root lock (inside the checkout)
 nix flake update                      # or one input: nix flake update nixpkgs
 
-# what a host is, what is asked of it, what it supplies
-nix eval --json "$F#nixosConfigurations.desktop.config.contract.facts"
-nix eval --json "$F#nixosConfigurations.desktop.config.contract.provides.services"
-nix eval --json "$F#nixosConfigurations.desktop.config.contract.wanted" \
-  --apply 'w: builtins.mapAttrs (_: kind: builtins.mapAttrs (_: want: want.sources) kind) w'
+# what the enabled users want and who asked for it
+nix eval --json "$F#nixosConfigurations.desktop.config.sysMod.wanted"
+
+# a standalone user's wants, if that deployment exists
+nix eval --json "$F#"'wants."<user>@<name>"'
 
 # a generated user file
 nix eval --raw "$F#nixosConfigurations.desktop.config.hjem.users.black.xdg.config.files.\"hypr/hyprland.lua\".text"
@@ -214,7 +216,7 @@ Set under `framework` in the root `flake.nix`; this repository sets `root`,
 | `deployments` | the inventory schema (`framework/lib/inventory.nix`) | `{ }` | which users run on which host; here `import ./deployments.nix`. An empty inventory is rejected (see Traps in section 3) |
 | `overlays` | list of overlays | `[ ]` | nixpkgs overlays for NixOS systems and standalone users; here `overlays/unstable.nix` |
 | `nixpkgsConfig` | attribute set | `{ }` | nixpkgs `config` (for example `allowUnfree = true`), applied on both delivery paths |
-| `moduleArgs` | attribute set | `{ }` | extra arguments for hostConf, userConf and every other module; `inputs`, `pkgs`, `facts`, `framework`, `secretsDirectory` and `osConfig` are rejected |
+| `moduleArgs` | attribute set | `{ }` | extra arguments for hostConf, userConf and every other module; reserved names such as `inputs`, `pkgs`, `facts`, `framework`, `secretsDirectory`, `osConfig`, `name` and `hjem-lib` are rejected |
 | `frameworkChecks` | bool | `true` | also run the framework's checks against this flake's lock as `checks.<system>."framework-*"` |
 | `secrets` | null or `{ directory; masterIdentities; extraEncryptionPubkeys; }` | `null` | enables the agenix provider on every NixOS host; leave null until a master identity exists |
 
@@ -228,7 +230,7 @@ that omits one of them is rejected.
 `users/<user>/account.nix` is plain data, typed by `framework/lib/accounts.nix`
 for every deployment that lists the user. Accounts are created only on NixOS
 hosts: there the fleet builder turns the file into `sysMod.accounts.<user>`
-definitions. On manual hosts the file is checked but the distribution's
+definitions. On standalone hosts the file is checked but the distribution's
 logins are left untouched. The host's own block, `sysMod.accounts.<user>`
 in `hosts/<host>/default.nix`, has the same fields plus `groups`.
 
@@ -263,15 +265,17 @@ account, `users.mutableUsers` defaults to `false`.
      users' accounts as `sysMod.accounts.<user>` definitions, and, if the
      deployment has users, `modules.hjem` and each user's modules registered
      with NixOS Hjem;
-   - `manual`: no system evaluation. `framework/standalone.nix` evaluates
-     Hjem's common user options, the same `modules.hjem` registry and user
-     modules, and exports the native manifest and packages as
-     `hjemConfigurations`, with one package set per platform under the same policy.
-4. NixOS merges system and enabled user requests by source as `contract.wanted`,
-   lets providers react, then reconciles against `contract.provides` and facts.
-   Manual hosts reconcile their users against `provides.nix` and facts, and
-   give each user their own verdict. Errors become an assertion on NixOS or a
-   `throw` in standalone output; optional misses warn.
+   - `standalone`: no system evaluation. `framework/standalone.nix`
+     evaluates Hjem's common user module, the same `modules.hjem` registry
+     and user modules. It uses one package set per platform under the same
+     policy. The fleet exports the native manifest and packages as
+     `hjemConfigurations` and the user's plain typed wants separately.
+4. NixOS merges enabled users' wants as `sysMod.wanted.<kind>.<name> =
+   { sources; parameters; }`. The merger checks facts and reports secrets
+   wanted without a backend. Providers enable or check native NixOS options
+   for other wants. Required misses assert; optional misses warn.
+   Standalone does not merge users or check fulfilment. Evaluating one
+   user's `hjemConfigurations` entry warns if they have any wants.
 5. Each deployable thing becomes a check for its own platform.
 
 ### Checks
@@ -280,30 +284,34 @@ account, `users.mutableUsers` defaults to `false`.
 |---|---|---|
 | `nixos-<name>` | `framework/lib/fleet.nix` | the system toplevel of a NixOS deployment |
 | `home-<user>@<name>` | `framework/lib/fleet.nix` | one standalone user's files and packages |
-| `config` | `checks.nix` | the real configuration: every reachable `nixpkgs` input resolves to the root's `nixpkgs` node; `black` has the same account identity on all hosts, with groups set by the host; the unstable overlay reaches every system; the server stays headless; the session reaches the workstation only; no contract assertion fails |
-| `framework-<check>` | `framework/checks/default.nix` | synthetic fleet and unit checks against the root lock: `flake-inventory`, `reconcile-*`, `contract-types`, `facts`, `sections`, `home-*`, `fleet-nixos`, `fleet-servers`, `fleet-refusal`, `fleet-secrets`, `fleet-secret-decrypts`, `fleet-foreign` (manual homes), `fleet-inventory`, `fleet-accounts`, `fleet-packages`, `fleet-host-<name>` |
-| `framework-flake-inventory` | `framework/checks/default.nix` | the flake module's refusals: an empty inventory, even without check platforms, and a `systems` list that drops a deployment's platform, whether forced empty or holding only another architecture. Additional platforms are allowed, a nonempty inventory exports its hosts, and a manual host without users keeps its platform |
-| `framework-fleet-refusal` | `framework/checks/default.nix` | refusal of an ungated desktop user on both NixOS and manual servers, users of one host who disagree, a deployed user without an account, a host that contradicts or rewrites its facts, and secrets on a manual host. Disabling Hjem removes the user's requests but does not waive their NixOS account |
+| `config` | `checks.nix` | the real configuration: every reachable `nixpkgs` input resolves to the root's `nixpkgs` node; `black` has the same account identity on all hosts, with groups set by the host; the unstable overlay reaches every system; the server stays headless; the session reaches the workstation only; no NixOS assertion fails |
+| `framework-<check>` | `framework/checks/default.nix` | synthetic fleet and unit checks against the root lock: facts, sections, individual home modules, fleet deployments, secrets, account validation and package policy |
+| `framework-flake-inventory` | `framework/checks/default.nix` | refuses an empty inventory and a `systems` list that drops a deployment's platform; a standalone host without users still contributes its platform |
+| `framework-fleet-refusal` | `framework/checks/default.nix` | refuses an ungated compositor want on a headless NixOS host, a missing account and a system that contradicts the resolved host name; disabling Hjem does not waive a NixOS account |
+| `framework-wants-merge`, `framework-every-kind-has-provider` | `framework/checks/default.nix` | merges enabled users' wants with provenance, refuses conflicting parameters and checks each supported kind against effective NixOS outputs (wanted facts are checked by the merger) |
+| `framework-standalone-manifest` | `framework/checks/default.nix` | parity between NixOS and standalone Hjem, standalone session environment, and the pinned Hjem manifest schema |
 
-The deployment checks are the deployed derivations themselves: evaluating them
-runs the systems' assertions, building them builds the systems. `config` and
-the framework's checks are built with `mkCheck` (`framework/lib/check.nix`):
-named conditions decided during evaluation, so `--no-build` runs them, and a
-failure lists the conditions that broke. The exception is
-`fleet-secret-decrypts`, which needs a build: the rekeyed fixture secret must
-decrypt with the fixture host key.
+The deployment checks build the system toplevel or realize the standalone
+user's files and packages. Evaluating a deployment check runs its
+assertions. `config` and the framework's condition checks use `mkCheck`
+(`framework/lib/check.nix`), which names any condition that fails during
+evaluation. `fleet-secret-decrypts` needs a
+build to prove the rekeyed fixture secret decrypts with the fixture host key.
+`standalone-manifest` builds to validate the JSON against Hjem's CUE schema
+and check realized file contents.
 
 ### Where things live
 
 | Path | Holds |
 |---|---|
-| `framework/lib/capabilities.nix` | the table of capability kinds; types, merging and reconcile derive from it |
-| `framework/lib/{contract,reconcile,facts,inventory,accounts,typed,check,fleet,sections,modules}.nix` | types, pure logic, the builder and the check helper |
+| `framework/lib/capabilities.nix` | the table of capability kinds used by the wants type and the NixOS merger |
+| `framework/lib/{contract,facts,inventory,accounts,typed,check,fleet,sections,modules}.nix` | types, pure logic, the builder and the check helper |
 | `framework/home/` | one module per program: mechanism only |
 | `framework/system/common/` | base system modules for NixOS |
 | `framework/system/nixos/` | NixOS modules; `desktop.nix`, `audio.nix`, `pam.nix` are capability providers; `accounts.nix` turns `sysMod.accounts` into users |
+| `framework/system/wants.nix` | read-only NixOS wanted set, merge and fact checks |
 | `framework/system/optional/` | providers enabled by a flake setting (`agenix.nix`) |
-| `framework/adapters/` | NixOS/Hjem registration and account wiring; transitional contract reconciliation |
+| `framework/adapters/` | NixOS/Hjem registration and account wiring |
 | `framework/standalone.nix` | native Hjem user evaluation and version 3 manifest conversion |
 | `framework/checks/` | unit checks and the synthetic fleet |
 | `users/black/` | `account.nix` (black's identity, the default on every host), `cli.nix` (every host), `development.nix`, `desktop.nix`, `nvim.nix` (gated on `facts.kind`), plus Hyprland and Quickshell sources |

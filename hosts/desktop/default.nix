@@ -10,8 +10,8 @@
 
   sysMod.development.enable = true;
 
-  # The workstation itself wants sound, whoever logs in.
-  contract.requires.services.pipewire = { };
+  # Keep audio enabled regardless of which users are deployed.
+  sysMod.audio.enable = true;
 
   fonts.packages = [ pkgs.noto-fonts ];
 

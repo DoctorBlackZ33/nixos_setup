@@ -1,6 +1,6 @@
 # greetd + tuigreet login. The session command follows the compositor the
 # system actually runs, so there is no second compositor setting to drift.
-{ config, lib, pkgs, ... }:
+{ config, lib, pkgs, facts, ... }:
 let
   inherit (lib) mkOption types;
   cfg = config.sysMod.greeter;
@@ -41,7 +41,7 @@ in
       {
         assertion = command != null;
         message = ''
-          host '${config.contract.facts.name}': sysMod.greeter is enabled but no compositor
+          host '${facts.name}': sysMod.greeter is enabled but no compositor
           is enabled and `sysMod.greeter.command` is unset, so there is nothing to start.
         '';
       }

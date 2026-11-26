@@ -1,5 +1,5 @@
 # Hyprland user configuration. The compositor itself is a system capability
-# (`homeMod.requires.services.hyprland`), so this module installs no package.
+# (`homeMod.wants.services.hyprland`), so this module installs no package.
 { config, lib, framework, ... }:
 let
   inherit (lib) mkOption types;
@@ -69,7 +69,7 @@ in
       comment = "--";
     };
 
-    homeMod.requires = {
+    homeMod.wants = {
       services.hyprland = { };
       portals.hyprland = { };
       portals.gtk = { };

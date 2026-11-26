@@ -1,6 +1,6 @@
 {
-  hostName = "man-srv";
+  hostName = "sa-system";
   platform = "x86_64-linux";
-  managed = "manual";
+  managed = "standalone";
   kind = "server";
 }

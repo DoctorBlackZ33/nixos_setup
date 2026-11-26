@@ -1,8 +1,8 @@
 # Server baseline: nothing a headless machine does not need. Every value is a
 # default, so a host can still override it.
-{ config, lib, ... }:
+{ lib, facts, ... }:
 {
-  config = lib.mkIf (config.contract.facts.kind == "server") {
+  config = lib.mkIf (facts.kind == "server") {
     time.timeZone = lib.mkDefault "UTC";
 
     documentation.nixos.enable = lib.mkDefault false;

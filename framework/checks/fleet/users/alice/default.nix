@@ -17,8 +17,14 @@
       homeMod.hyprland.startupCommands = [ "quickshell --config alice" ];
       homeMod.quickshell.enable = true;
       homeMod.quickshell.activeConfig = "alice";
+      # Compare delivery modes without comparing deployment names.
+      homeMod.quickshell.label = lib.mkDefault "fixture workstation";
       homeMod.fuzzel.enable = true;
       homeMod.mako.enable = true;
+      homeMod.wants = {
+        pam.hyprlock = { };
+        services.pipewire = { };
+      };
     })
   ];
 }

@@ -4,4 +4,6 @@
   managed = "nixos";
   kind = "server";
   location = "rack-1";
+  gpu.vulkan = false;
+  extra.emptyString = "";
 }

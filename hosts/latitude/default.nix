@@ -16,8 +16,7 @@
     arguments = [ "--time" ];
   };
 
-  # The laptop is expected to have sound; providers only act on a request.
-  contract.requires.services.pipewire = { };
+  sysMod.audio.enable = true;
 
   sysMod.accounts.black = {
     groups = [

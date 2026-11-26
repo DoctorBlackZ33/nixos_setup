@@ -13,7 +13,7 @@
     arguments = [ "--time" ];
   };
 
-  contract.requires.services.pipewire = { };
+  sysMod.audio.enable = true;
 
   sysMod.accounts.black = {
     groups = [

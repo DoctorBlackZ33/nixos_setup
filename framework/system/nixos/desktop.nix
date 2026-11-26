@@ -1,14 +1,18 @@
-# Provider for the graphical session: compositors and desktop portals. A host
-# that does not offer it leaves the request unmet, so a desktop user placed on
-# a server fails the contract instead of turning the server into a desktop.
-{ config, lib, pkgs, ... }:
+# A headless host leaves graphical wants unmet instead of enabling graphics.
+{ config, lib, pkgs, framework, facts, ... }:
 let
-  inherit (config.contract) facts wanted;
+  inherit (config.sysMod) wanted;
+  inherit (framework.capabilities) checkWants;
   cfg = config.sysMod.desktop;
 
   wants = kind: name: cfg.enable && builtins.hasAttr name wanted.${kind};
 
   compositor = wants "services" "hyprland" || wants "services" "niri";
+
+  compositors = {
+    hyprland = config.programs.hyprland.enable;
+    niri = config.programs.niri.enable;
+  };
 
   portalPackages = {
     hyprland = pkgs.xdg-desktop-portal-hyprland;
@@ -29,15 +33,16 @@ in
   };
 
   config = lib.mkMerge [
-    {
-      contract.provides = {
-        services.hyprland = config.programs.hyprland.enable;
-        services.niri = config.programs.niri.enable;
-        portals = lib.mapAttrs
-          (_: package: config.xdg.portal.enable && lib.elem package config.xdg.portal.extraPortals)
-          portalPackages;
-      };
-    }
+    (checkWants facts.name "services" (removeAttrs wanted.services [ "pipewire" ]) (name:
+      if !(compositors ? ${name}) then "that service is unsupported"
+      else if !compositors.${name} then "the compositor is not enabled"
+      else null))
+
+    (checkWants facts.name "portals" wanted.portals (name:
+      if !(portalPackages ? ${name}) then "that portal backend is unsupported"
+      else if !config.xdg.portal.enable || !(lib.elem portalPackages.${name} config.xdg.portal.extraPortals)
+      then "the portal backend is not enabled"
+      else null))
 
     (lib.mkIf (wants "services" "hyprland") {
       programs.hyprland = {

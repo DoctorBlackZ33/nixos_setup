@@ -1,4 +1,4 @@
-{ config, lib, ... }:
+{ config, lib, facts, ... }:
 let
   inherit (lib) mkOption types;
   cfg = config.sysMod.ssh;
@@ -10,7 +10,7 @@ in
   options.sysMod.ssh = {
     enable = mkOption {
       type = types.bool;
-      default = config.contract.facts.kind == "server";
+      default = facts.kind == "server";
       defaultText = lib.literalExpression "true on servers";
       description = "Run the OpenSSH server.";
     };
@@ -34,7 +34,7 @@ in
       {
         assertion = cfg.passwordAuthentication || lib.any hasKey (lib.attrValues config.users.users);
         message = ''
-          host '${config.contract.facts.name}': sshd allows keys only but no account has an
+          host '${facts.name}': sshd allows keys only but no account has an
           authorized key. Add `sysMod.accounts.<name>.authorizedKeys` or set
           `sysMod.ssh.passwordAuthentication = true`.
         '';

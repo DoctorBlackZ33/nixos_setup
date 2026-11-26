@@ -1,11 +1,10 @@
-# The single table of capability kinds. Contract types, request merging and
-# reconcile are derived from it: adding a kind is one entry here plus a
-# provider module under framework/system.
+# Shared want kinds and their parameter schemas. Each system provider checks
+# its own wants against the NixOS options it manages.
 { lib }:
 let
   inherit (lib) mkOption types;
 in
-{
+rec {
   kinds = {
     services = {
       label = "service";
@@ -37,4 +36,28 @@ in
       };
     };
   };
+
+  # Providers return null for a satisfied want or a reason it is unmet.
+  checkWants = host: kind: wanted: unmetReason:
+    let
+      label = if kind == "facts" then "fact" else kinds.${kind}.label;
+      missing = lib.concatLists (lib.mapAttrsToList
+        (name: want:
+          let
+            reason = unmetReason name;
+          in
+          lib.optional (reason != null) {
+            inherit (want.parameters) required;
+            message = "host '${host}': ${label} '${name}' is wanted by ${lib.concatStringsSep ", " want.sources} but ${reason}";
+          })
+        wanted);
+      severity = lib.partition (miss: miss.required) missing;
+    in
+    {
+      assertions = lib.mkIf (wanted != { }) (map (miss: {
+        assertion = false;
+        inherit (miss) message;
+      }) severity.right);
+      warnings = map (miss: miss.message) severity.wrong;
+    };
 }

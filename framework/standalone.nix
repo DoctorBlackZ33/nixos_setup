@@ -66,7 +66,7 @@ assert lib.assertMsg (shadowedArgs == [ ])
   "moduleArgs would shadow reserved arguments: ${lib.concatStringsSep ", " shadowedArgs}";
 {
   inherit configuration;
-  requires = if cfg.enable then cfg.homeMod.requires else framework.contract.evalRequires { };
+  wants = if cfg.enable then cfg.homeMod.wants else { };
 
   # Keep the sources (including directories) and packages in the check closure.
   closure = pkgs.linkFarm "home-${user}-${facts.name}" (

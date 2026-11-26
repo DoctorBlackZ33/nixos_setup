@@ -3,7 +3,7 @@
 # fact alone selects the adapters:
 #
 #   nixos           NixOS system, users through Hjem inside it
-#   manual          no system output, users through `hjem standalone`
+#   standalone      no system output, users through `hjem standalone`
 #
 # The root flake and the synthetic fleet in framework/checks both use this
 # function.
@@ -34,7 +34,6 @@ let
   knownUsers = directoriesWith "default.nix" usersDirectory;
 
   standalone = import ../standalone.nix { inherit lib framework inputs; };
-  reconcileHome = import ../adapters/standalone.nix { inherit lib framework; };
 
   # NixOS systems and standalone users see the same overlays and nixpkgs
   # config. NixOS takes both as options; standalone imports nixpkgs below.
@@ -65,7 +64,6 @@ let
       host = if entry.host != null then entry.host else name;
       directory = hostsDirectory + "/${host}";
       systemPath = directory + "/default.nix";
-      providesPath = directory + "/provides.nix";
       reportPath = directory + "/facter.json";
 
       facts =
@@ -81,9 +79,6 @@ let
           ];
 
       inherit (facts) managed;
-
-      provides =
-        framework.contract.evalProvides (if builtins.pathExists providesPath then import providesPath else { });
 
       homeNames = lib.attrNames entry.homes;
 
@@ -108,12 +103,8 @@ let
           "homes is set, but on a NixOS host the home directory belongs to the account (users.users.<name>.home)"
         ++ lib.optional (managed == "nixos" && !(builtins.pathExists systemPath))
           "hosts/${host}/default.nix is missing, but the host is managed by ${managed}"
-        ++ lib.optional (managed == "manual" && builtins.pathExists systemPath)
-          "hosts/${host}/default.nix exists, but a manual host has no system evaluation that would use it"
-        ++ lib.optional (managed == "nixos" && builtins.pathExists providesPath)
-          "hosts/${host}/provides.nix exists, but a ${managed} host computes what it provides"
-        ++ lib.optional (managed == "manual" && provides.secrets != { })
-          "hosts/${host}/provides.nix declares secrets, but only NixOS hosts have a secrets backend"
+        ++ lib.optional (managed == "standalone" && builtins.pathExists systemPath)
+          "hosts/${host}/default.nix exists, but a standalone host has no system evaluation that would use it"
         ++ lib.concatLists (lib.mapAttrsToList
           (user: framework.accounts.problems user (accountFile user))
           accountData);
@@ -134,7 +125,7 @@ let
       nixos = nixpkgs.lib.nixosSystem {
         specialArgs = moduleArgs // { inherit facts framework inputs; };
         modules =
-          [ ../adapters/nixos.nix ]
+          [ ../adapters/nixos.nix ../system/wants.nix ]
           ++ lib.attrValues modules.nixos
           ++ [
             systemPath
@@ -157,22 +148,14 @@ let
           ];
       };
 
-      # --- manual: users are evaluated on their own -----------------------
-      homeConfigs = lib.genAttrs entry.users (user: standalone {
+      # --- Standalone: users are evaluated on their own ------------------
+      homes = lib.genAttrs entry.users (user: standalone {
         pkgs = pkgs.${facts.platform};
         inherit facts moduleArgs user;
         modules = modules.hjem;
         homeModules = homeModules user;
         home = entry.homes.${user} or "/home/${user}";
       });
-
-      # All users of the host reconcile together, so two of them disagreeing
-      # is caught here exactly as it is inside a NixOS evaluation.
-      requests = lib.mapAttrs' (user: home: lib.nameValuePair "user ${user}" home.requires) homeConfigs;
-
-      homes = lib.mapAttrs
-        (user: profile: reconcileHome { inherit facts provides requests user profile; })
-        homeConfigs;
     in
     {
       inherit name facts problems;
@@ -196,7 +179,22 @@ let
   guard = value: if inventoryProblems == [ ] then value else fail "inventory" inventoryProblems;
 
   managedBy = managed: lib.filterAttrs (_: target: target.facts.managed == managed) targets;
-  standaloneTargets = managedBy "manual";
+
+  standaloneOutputs = f: guard (lib.concatMapAttrs
+    (name: target: lib.mapAttrs'
+      (user: home: lib.nameValuePair "${user}@${name}" (f target.facts user home))
+      target.homes)
+    (managedBy "standalone"));
+
+  standaloneConfiguration = facts: user: home:
+    let
+      names = lib.concatLists (lib.mapAttrsToList
+        (kind: wants: map (name: "${kind}.${name}") (lib.attrNames wants))
+        home.wants);
+    in
+    if names == [ ] then home.configuration else
+      lib.warn "host '${facts.name}': user ${user} wants ${lib.concatStringsSep ", " names}; standalone Hjem does not configure the host system"
+        home.configuration;
 in
 {
   systems = lib.unique (lib.mapAttrsToList (_: target: target.facts.platform) targets);
@@ -204,16 +202,10 @@ in
   nixosConfigurations = guard (lib.mapAttrs (_: target: target.nixos) (managedBy "nixos"));
 
   # `hjem standalone switch --flake . --flake-attr 'hjemConfigurations."<user>@<name>"'`
-  hjemConfigurations = guard (lib.concatMapAttrs
-    (name: target:
-      lib.mapAttrs' (user: home: lib.nameValuePair "${user}@${name}" home.configuration) target.homes)
-    standaloneTargets);
+  hjemConfigurations = standaloneOutputs standaloneConfiguration;
 
-  # The same users' contract verdicts as data: `{ errors; warnings; }`.
-  verdicts = guard (lib.concatMapAttrs
-    (name: target:
-      lib.mapAttrs' (user: home: lib.nameValuePair "${user}@${name}" home.verdict) target.homes)
-    standaloneTargets);
+  # Standalone wants are data for the operator, not checked against the distro.
+  wants = standaloneOutputs (_: _: home: home.wants);
 
   # Every deployment's mistakes as data, `<name> = [ message ]`: the messages
   # its outputs throw, for checks.
