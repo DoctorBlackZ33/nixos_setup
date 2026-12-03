@@ -2,7 +2,7 @@
 
 This flake exposes alternate desktop/laptop NixOS configurations for the same
 simulated VM hardware, independent standalone Home Manager configurations for
-`black`, and two CLI-only Proxmox guests with integrated Home Manager for
+`black`, and CLI-only Proxmox guests with integrated Home Manager for
 `admin`. Desktop/laptop differences come from role policies; their standalone
 Home Manager outputs remain independent and do not read `osConfig`.
 
@@ -59,6 +59,8 @@ used for both recovery installations.
   stock kernel, CLI-only admin home, QEMU guest agent, and Tailscale daemon.
 - `nixosConfigurations.k3-vm-2`: Proxmox VM103, hostname `k3-vm-2`,
   with the same lean services and its own generated root UUID.
+- `nixosConfigurations.agent-vm`: CLI-only Proxmox guest with OMP and tmux
+  in `admin`'s Home Manager profile.
 - `homeConfigurations."black@desktop"`: standalone desktop Home Manager
   generation.
 - `homeConfigurations."black@laptop"`: standalone laptop Home Manager
@@ -160,11 +162,11 @@ deliberately different. Passwords are required for wheel sudo. Native
 OpenSSH permits admin password login, disables keyboard-interactive
 authentication, and denies root SSH; the root password is locked.
 
-`module-set-cli` imports only terminal feature modules. `profile-cli` reuses
-the existing base/development preferences and supplies nvf/Neovim,
-`EDITOR=nvim`, `VISUAL=nvim`, Bash, and btop. Admin gets the same Fish, Git,
-GitHub CLI, lazygit, direnv/nix-direnv, zoxide, and Yazi configuration as
-black, without copying black's Git identity or desktop source paths.
+`module-set-cli` imports the shared CLI and terminal modules. `profile-cli`
+reuses the existing base/development preferences and supplies nvf/Neovim,
+`EDITOR=nvim`, `VISUAL=nvim`, Bash, and btop. Admin shares black's Fish, Git,
+GitHub CLI, lazygit, direnv/nix-direnv, zoxide, and Yazi configuration and
+Git author identity, but not black's desktop profile or source paths.
 The shared `system-development` module supplies the same compiler/build
 and Nix tooling as the graphical hosts; its package list is authoritative.
 Black continues to use this CLI profile plus its existing desktop profile.
@@ -254,6 +256,22 @@ authentication.
 - Tailscale deliberately remained `NeedsLogin` with no tailnet addresses.
   Enrollment and end-to-end tailnet SSH remain for the account owner; no
   k3s service or cluster joining was configured.
+
+## Agent VM
+
+Only `agent-vm` imports [OMP](home/modules/omp.nix) and
+[tmux](home/modules/tmux.nix). OMP's profiles and credentials remain in
+`admin`'s private `~/.omp`, outside the Nix store. REA is a separate
+user-local `rea-agents` install; the OMP module provides its Node runtime.
+
+```sh
+sudo nixos-rebuild switch --flake 'path:/etc/nixos#agent-vm' \
+  --no-update-lock-file --no-write-lock-file
+tmux new-session -A -s work
+```
+
+Detach with `Ctrl-b` then `d`. Run the same tmux command from a new SSH
+connection to reattach. Sessions survive SSH disconnects, not VM reboots.
 
 ## Kubernetes (desktop only)
 

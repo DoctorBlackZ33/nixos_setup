@@ -9,6 +9,7 @@ in {
     module-direnv = ./direnv.nix;
     module-fish = ./fish.nix;
     module-fuzzel = ./fuzzel.nix;
+    module-kitty = ./kitty.nix;
     module-gh = ./gh.nix;
     module-git = ./git.nix;
     module-home-manager = ./home-manager.nix;
@@ -17,7 +18,9 @@ in {
     module-mako = ./mako.nix;
     module-nvf = inputs.nvf.homeManagerModules.default;
     module-nvf-config = ./nvf.nix;
+    module-omp = ./omp.nix;
     module-quickshell = ./quickshell.nix;
+    module-tmux = ./tmux.nix;
     module-yazi = ./yazi.nix;
     module-zoxide = ./zoxide.nix;
 
@@ -34,6 +37,7 @@ in {
         modules.module-nvf-config
         modules.module-yazi
         modules.module-zoxide
+        modules.module-kitty
       ];
     };
 

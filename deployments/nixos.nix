@@ -41,5 +41,14 @@ in {
         modules.system-tailscale
       ];
     };
+    agent-vm = inputs.nixpkgs.lib.nixosSystem {
+      modules = [
+        modules.agent-vm
+        modules.account-admin
+        modules.kernel-stock
+        modules.system-home-admin
+        modules.system-tailscale
+      ];
+    };
   };
 }

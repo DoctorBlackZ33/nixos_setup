@@ -228,14 +228,14 @@ All registry imports are explicit and independent of evaluated configuration.
 | `system/modules/flake-module.nix` | Registers shared NixOS base, desktop, development, k3s, Tailscale, platform and kernel modules; `system-home-admin` bridges integrated Home Manager to `home-admin`; keeps the formatter and development shell. |
 | `system/accounts/` | Registers unchanged immutable `account-black` and reusable `account-admin`; owns OS logins, groups, shells and password hashes, not Home Manager identities. Admin uses a salted initial hash with mutable users on the guests. |
 | `system/hosts/vm/` | Registers common VM settings and named desktop/laptop hosts. Both use the unchanged `hardware.nix`, software-rendering settings and NixOS state version `26.05`; only the hostname differs. |
-| `system/hosts/proxmox/` | Registers CLI-only `host-proxmox-common` and `host-k3-vm-1`/`host-k3-vm-2`; owns SeaBIOS GRUB, NetworkManager, QEMU agent, native password SSH, locked root, and per-guest generated hardware. |
-| `home/modules/` | Registers typed, guarded Home Manager features. `module-set-cli` imports terminal-only modules; full `module-set` adds desktop modules for black. `desktop-tools.nix` contains only graphical packages. |
+| `system/hosts/proxmox/` | Registers CLI-only `host-proxmox-common`, `host-k3-vm-1`, `host-k3-vm-2`, and `agent-vm`; owns SeaBIOS GRUB, NetworkManager, QEMU agent, native password SSH, locked root, and per-guest hardware. |
+| `home/modules/` | Registers typed, guarded Home Manager features. `module-set-cli` imports shared CLI and terminal modules; full `module-set` adds desktop modules for black. `desktop-tools.nix` contains only graphical packages. |
 | `home/profiles/` | Composes base, CLI, desktop and development feature enablement. `profile-cli` reuses base/development, enables nvf and editor variables, and supplies Bash/btop to both users. |
 | `home/users/black/flake-module.nix` | Keeps Home Manager target (`black`, `/home/black`, state version `26.05`) separate from personal preferences (editor, Git identity and profiles); these are not the NixOS OS account. |
 | `home/users/black/sources.nix` | Centralizes shared Hyprland fragments, Quickshell files and the session startup command. |
-| `home/users/admin/flake-module.nix` | Defines `home-admin` (`admin`, `/home/admin`, state version `26.05`) using only `module-set-cli` and `profile-cli`, with no desktop policy/source files or black Git identity. |
+| `home/users/admin/flake-module.nix` | Defines `home-admin` (`admin`, `/home/admin`, state version `26.05`) using `module-set-cli` and `profile-cli`. It shares black's Git author identity but not desktop policy or source files. |
 | `home/policies/` | Registers role values: floating-toggle chord, Quickshell `SystemClock` precision member, Qt date-time format and bar label, all represented as strings. |
-| `deployments/` | Consumes registry entries to construct four NixOS outputs and two independent standalone black Home Manager outputs. The Proxmox outputs include integrated admin Home Manager, Tailscale, and the stock kernel, but not k3s. |
+| `deployments/` | Consumes registry entries to construct five NixOS outputs and two independent standalone black Home Manager outputs. The Proxmox outputs include integrated admin Home Manager, Tailscale, and the stock kernel, but not k3s. |
 
 Entries under `flake.modules` are reusable modules, not runnable outputs.
 `deployments/` constructs the actual `nixosConfigurations.*` and
@@ -267,13 +267,14 @@ the generated `DesktopPolicy.qml`.
 | `nixosConfigurations.laptop` | `nixosSystem` with the same host baseline/account/kernel; hostname `nixos-laptop`. |
 | `nixosConfigurations.k3-vm-1` | VM102: `host-k3-vm-1`, `account-admin`, stock kernel, `system-home-admin`, and `system-tailscale`; generated ext4 root UUID `d02e4b1e-0a20-41b1-90b3-708367ee2e93`. |
 | `nixosConfigurations.k3-vm-2` | VM103: `host-k3-vm-2`, same account/kernel/services, and its own generated ext4 root UUID `e860c58f-c882-4c97-b224-99b49e1c1fa2`. |
+| `nixosConfigurations.agent-vm` | CLI-only Proxmox guest using the admin profile plus OMP and tmux, with `nix-ld` enabled. |
 | `homeConfigurations."black@desktop"` | `homeManagerConfiguration` with the same Home Manager target, preferences and source catalog plus `policy-desktop` (`SystemClock.Seconds`, `yyyy-MM-dd HH:mm:ss`, `SUPER + SPACE`). |
 | `homeConfigurations."black@laptop"` | Same standalone profile and source catalog plus `policy-laptop` (`SystemClock.Minutes`, `yyyy-MM-dd HH:mm`, `SUPER + V`). |
 
 Desktop/laptop retain their existing graphical VM hardware, packages and
-standalone black outputs. All four hosts use the stock kernel; the CachyOS
+standalone black outputs. All five hosts use the stock kernel; the CachyOS
 kernel module/input remains available but unselected. The input declarations
-are retained and the tracked lock is shared by both recovery installations.
+are retained and the guests share the tracked lock.
 
 ### Source boundaries
 

@@ -32,6 +32,10 @@
     tree
     unzip
     wget
+    (python3.withPackages (python-pkgs: with python-pkgs; [
+      pandas
+      requests
+    ]))
   ];
 
   programs.fish.enable = true;

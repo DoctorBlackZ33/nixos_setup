@@ -54,5 +54,19 @@ in {
       networking.hostName = "k3-vm-2";
       boot.loader.grub.device = "/dev/disk/by-id/scsi-0QEMU_QEMU_HARDDISK_drive-scsi0";
     };
+
+    agent-vm = {
+      imports = [
+        modules.host-proxmox-common
+        ./agent-vm/hardware.nix
+      ];
+      home-manager.users.admin.imports = with config.flake.modules.homeManager; [
+        module-omp
+        module-tmux
+      ];
+      programs.nix-ld.enable = true;
+      networking.hostName = "agent-vm";
+      boot.loader.grub.device = "/dev/disk/by-id/scsi-0QEMU_QEMU_HARDDISK_drive-scsi0";
+    };
   };
 }

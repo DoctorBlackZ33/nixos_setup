@@ -9,4 +9,5 @@
   myHome.lazygit.enable = true;
   myHome.yazi.enable = true;
   myHome.zoxide.enable = true;
+  myHome.kitty.enable = true;
 }

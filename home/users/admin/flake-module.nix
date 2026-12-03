@@ -12,5 +12,9 @@ in {
     home.username = "admin";
     home.homeDirectory = "/home/admin";
     home.stateVersion = "26.05";
+    programs.git.settings = {
+      user.name = "DoctorBlack Z 33";
+      user.email = "72605982+DoctorBlackZ33@users.noreply.github.com";
+    };
   };
 }
